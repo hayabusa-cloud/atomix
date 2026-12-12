@@ -4,6 +4,8 @@ Reference documentation for Go compiler intrinsics in atomix. Intrinsics replace
 
 **Status:** Implemented for AMD64 and ARM64 32/64-bit and pointer-sized operations. RISC-V and LoongArch use assembly stubs. 128-bit operations use assembly stubs on all architectures.
 
+The pointer intrinsics below apply to raw [`MemoryOrder` methods](README.md#pointer-based-api). For Go references, `Pointer[T]` uses `sync/atomic.Pointer[T]`.
+
 ## Instruction Mapping
 
 ### ARM64 (LSE)
@@ -340,6 +342,8 @@ Identity operations are optimized to simpler loads at compile time via rules in 
 | `Xor(ptr, 0)` | `Load(ptr)` | XOR with zero is identity |
 
 Both base and Variant SSA ops are folded (e.g., `AtomicAdd64` and `AtomicAdd64Variant` both fold). Applied in the SSA generic rewrite pass before architecture-specific lowering.
+
+The load preserves the numeric result but can lose the release effect of the update. Avoid relying on these constant operations for publication with affected compilers. Use an explicit load when only a read is needed.
 
 ### Relaxed Memory Ordering Optimization
 

@@ -49,12 +49,12 @@ The library implements four orderings from the C++11 memory model:
 
 ### Ordering Selection
 
-Default methods (no ordering suffix) use:
+Methods without an ordering suffix guarantee at least the following orderings.
 - Load operations: Relaxed
 - Store operations: Relaxed
 - Read-modify-write operations: AcqRel
 
-**Note:** sync/atomic operations are sequentially consistent. atomix defaults to Relaxed for Load and Store, which maps to different instructions on weakly-ordered architectures (e.g., LDR vs LDAR on ARM64). Use `LoadAcquire`/`StoreRelease` when an acquire/release synchronization edge is required.
+Use `StoreRelease` and `LoadAcquire` to publish data between goroutines. On arm64, `Uint64.LoadRelaxed` uses `LDR` and `Uint64.LoadAcquire` uses `LDAR`.
 
 ### Ordering Selection Matrix
 
@@ -79,6 +79,8 @@ Default methods (no ordering suffix) use:
 | `Uintptr` | 8 bytes | Pointer-sized integer |
 | `Pointer[T]` | 8 bytes | Generic atomic pointer |
 | `Int128`, `Uint128` | 16 bytes | 128-bit integers (requires 16-byte alignment) |
+
+Use `Pointer[T]` for Go references. It keeps the target reachable and provides sequential consistency even with a `Relaxed` suffix.
 
 ### Padded Types
 
@@ -139,6 +141,8 @@ atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
 ```
 
 The pointer-based API operates on raw `*int32`, `*int64`, etc., rather than wrapper types. This is useful when atomic variables cannot use wrapper types (e.g., fields in kernel-shared structures).
+
+`MemoryOrder` methods on `*unsafe.Pointer` can bypass the GC write barrier. Keep each target alive at a stable address independently of the slot while stored and until all readers finish using it. Every update, including clearing the slot, must be safe without a write barrier.
 
 ## 128-bit Operations
 

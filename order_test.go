@@ -229,25 +229,21 @@ func TestMemoryOrderBool(t *testing.T) {
 	}
 }
 
-// Test Pointer operations
+// Static targets stay live at stable addresses independently of the raw slot.
+var rawPointerTargets [2]byte
+
 func TestMemoryOrderPointer(t *testing.T) {
-	var x, y int = 42, 100
-	var p unsafe.Pointer = unsafe.Pointer(&x)
+	x, y := unsafe.Pointer(&rawPointerTargets[0]), unsafe.Pointer(&rawPointerTargets[1])
+	var p unsafe.Pointer
 
-	got := atomix.Relaxed.LoadPointer(&p)
-	if got != unsafe.Pointer(&x) {
-		t.Fatal("LoadPointer: wrong value")
+	atomix.Relaxed.StorePointer(&p, x)
+	if atomix.Relaxed.LoadPointer(&p) != x {
+		t.Fatal("relaxed load did not return the stored pointer")
 	}
 
-	atomix.Release.StorePointer(&p, unsafe.Pointer(&y))
-	got = atomix.Acquire.LoadPointer(&p)
-	if got != unsafe.Pointer(&y) {
-		t.Fatal("LoadPointer: wrong value after store")
-	}
-
-	old := atomix.AcqRel.SwapPointer(&p, unsafe.Pointer(&x))
-	if old != unsafe.Pointer(&y) {
-		t.Fatal("SwapPointer: wrong old value")
+	atomix.Release.StorePointer(&p, y)
+	if atomix.Acquire.LoadPointer(&p) != y {
+		t.Fatal("acquire load did not return the stored pointer")
 	}
 }
 
@@ -610,30 +606,25 @@ func TestMemoryOrderAllOrderingsBool(t *testing.T) {
 }
 
 func TestMemoryOrderAllOrderingsPointer(t *testing.T) {
-	var x, y, z int
-	var p unsafe.Pointer
-
-	// Store
-	atomix.Relaxed.StorePointer(&p, unsafe.Pointer(&x))
-	atomix.Release.StorePointer(&p, unsafe.Pointer(&y))
-
-	// Swap all orderings
-	atomix.Relaxed.SwapPointer(&p, unsafe.Pointer(&x))
-	atomix.Acquire.SwapPointer(&p, unsafe.Pointer(&y))
-	atomix.Release.SwapPointer(&p, unsafe.Pointer(&z))
-	atomix.AcqRel.SwapPointer(&p, unsafe.Pointer(&x))
-
-	// CAS all orderings
-	atomix.Relaxed.CompareAndSwapPointer(&p, unsafe.Pointer(&x), unsafe.Pointer(&y))
-	atomix.Acquire.CompareAndSwapPointer(&p, unsafe.Pointer(&y), unsafe.Pointer(&z))
-	atomix.Release.CompareAndSwapPointer(&p, unsafe.Pointer(&z), unsafe.Pointer(&x))
-	atomix.AcqRel.CompareAndSwapPointer(&p, unsafe.Pointer(&x), unsafe.Pointer(&y))
-
-	// CAX all orderings
-	atomix.Relaxed.CompareExchangePointer(&p, unsafe.Pointer(&y), unsafe.Pointer(&z))
-	atomix.Acquire.CompareExchangePointer(&p, unsafe.Pointer(&z), unsafe.Pointer(&x))
-	atomix.Release.CompareExchangePointer(&p, unsafe.Pointer(&x), unsafe.Pointer(&y))
-	atomix.AcqRel.CompareExchangePointer(&p, unsafe.Pointer(&y), unsafe.Pointer(&z))
+	x, y := unsafe.Pointer(&rawPointerTargets[0]), unsafe.Pointer(&rawPointerTargets[1])
+	for _, order := range []atomix.MemoryOrder{atomix.Relaxed, atomix.Acquire, atomix.Release, atomix.AcqRel} {
+		p := x
+		if old := order.SwapPointer(&p, y); old != x || p != y {
+			t.Fatalf("order %d: SwapPointer returned %p, stored %p", order, old, p)
+		}
+		if order.CompareAndSwapPointer(&p, x, nil) || p != y {
+			t.Fatalf("order %d: CompareAndSwapPointer failed to preserve a mismatch", order)
+		}
+		if !order.CompareAndSwapPointer(&p, y, x) || p != x {
+			t.Fatalf("order %d: CompareAndSwapPointer failed to replace a match", order)
+		}
+		if old := order.CompareExchangePointer(&p, y, nil); old != x || p != x {
+			t.Fatalf("order %d: CompareExchangePointer mismatch returned %p, stored %p", order, old, p)
+		}
+		if old := order.CompareExchangePointer(&p, x, nil); old != x || p != nil {
+			t.Fatalf("order %d: CompareExchangePointer match returned %p, stored %p", order, old, p)
+		}
+	}
 }
 
 // Benchmark

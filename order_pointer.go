@@ -11,7 +11,7 @@ import (
 )
 
 // LoadPointer atomically loads *addr with the specified memory ordering.
-// Unknown orderings fallback to Acquire.
+// Unknown orderings fall back to Acquire. See [MemoryOrder] for pointer lifetime requirements.
 //
 //go:nosplit
 func (o MemoryOrder) LoadPointer(addr *unsafe.Pointer) unsafe.Pointer {
@@ -22,7 +22,7 @@ func (o MemoryOrder) LoadPointer(addr *unsafe.Pointer) unsafe.Pointer {
 }
 
 // StorePointer atomically stores val to *addr with the specified memory ordering.
-// Unknown orderings fallback to Release.
+// Unknown orderings fall back to Release. See [MemoryOrder] for pointer lifetime requirements.
 //
 //go:nosplit
 func (o MemoryOrder) StorePointer(addr *unsafe.Pointer, val unsafe.Pointer) {
@@ -34,7 +34,7 @@ func (o MemoryOrder) StorePointer(addr *unsafe.Pointer, val unsafe.Pointer) {
 }
 
 // SwapPointer atomically stores new to *addr and returns the old value.
-// Unknown orderings fallback to AcqRel.
+// Unknown orderings fall back to AcqRel. See [MemoryOrder] for pointer lifetime requirements.
 //
 //go:nosplit
 func (o MemoryOrder) SwapPointer(addr *unsafe.Pointer, new unsafe.Pointer) (old unsafe.Pointer) {
@@ -52,7 +52,7 @@ func (o MemoryOrder) SwapPointer(addr *unsafe.Pointer, new unsafe.Pointer) (old 
 
 // CompareAndSwapPointer atomically compares *addr with old and swaps if equal.
 // Returns true if the swap was performed.
-// Unknown orderings fallback to AcqRel.
+// Unknown orderings fall back to AcqRel. See [MemoryOrder] for pointer lifetime requirements.
 //
 //go:nosplit
 func (o MemoryOrder) CompareAndSwapPointer(addr *unsafe.Pointer, old, new unsafe.Pointer) (swapped bool) {
@@ -70,7 +70,7 @@ func (o MemoryOrder) CompareAndSwapPointer(addr *unsafe.Pointer, old, new unsafe
 
 // CompareExchangePointer atomically compares *addr with old and swaps if equal.
 // Returns the previous value (enables CAS loops without separate Load).
-// Unknown orderings fallback to AcqRel.
+// Unknown orderings fall back to AcqRel. See [MemoryOrder] for pointer lifetime requirements.
 //
 //go:nosplit
 func (o MemoryOrder) CompareExchangePointer(addr *unsafe.Pointer, old, new unsafe.Pointer) (prev unsafe.Pointer) {

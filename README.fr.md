@@ -49,12 +49,12 @@ La bibliothèque implémente quatre ordonnancements du modèle mémoire C++11 :
 
 ### Sélection de l'Ordonnancement
 
-Les méthodes par défaut (sans suffixe d'ordonnancement) utilisent :
+Les méthodes sans suffixe garantissent au minimum les ordres mémoire suivants.
 - Opérations Load : Relaxed
 - Opérations Store : Relaxed
 - Opérations lecture-modification-écriture : AcqRel
 
-**Note :** Les opérations de sync/atomic sont séquentiellement cohérentes. atomix utilise Relaxed par défaut pour Load et Store, ce qui correspond à des instructions distinctes sur les architectures faiblement ordonnées (ex. LDR vs LDAR sur ARM64). Utilisez `LoadAcquire`/`StoreRelease` lorsqu'une synchronisation acquire/release est requise.
+Utilisez `StoreRelease` et `LoadAcquire` pour publier des données entre goroutines. Sur arm64, `Uint64.LoadRelaxed` utilise `LDR` et `Uint64.LoadAcquire` utilise `LDAR`.
 
 ### Matrice de Sélection d'Ordonnancement
 
@@ -79,6 +79,8 @@ Les méthodes par défaut (sans suffixe d'ordonnancement) utilisent :
 | `Uintptr` | 8 octets | Entier taille pointeur |
 | `Pointer[T]` | 8 octets | Pointeur atomique générique |
 | `Int128`, `Uint128` | 16 octets | Entiers 128 bits (requiert alignement 16 octets) |
+
+Utilisez `Pointer[T]` pour les références Go. Il garde l’objet en vie et garantit la cohérence séquentielle même avec le suffixe `Relaxed`.
 
 ### Types avec Padding
 
@@ -139,6 +141,8 @@ atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
 ```
 
 L'API pointeurs opère sur des `*int32`, `*int64`, etc., bruts plutôt que des types wrapper. Utile quand les variables atomiques ne peuvent pas utiliser de types wrapper (ex., champs dans des structures partagées avec le noyau).
+
+Les méthodes de `MemoryOrder` sur `*unsafe.Pointer` peuvent omettre la barrière d’écriture du ramasse-miettes. Gardez l’objet en vie à une adresse stable par un autre moyen tant que son pointeur est stocké et jusqu’à ce que tous les lecteurs aient fini de l’utiliser. Toute mise à jour, y compris la remise à `nil`, doit être sûre sans cette barrière.
 
 ## Opérations 128 bits
 

@@ -2082,6 +2082,9 @@ func TestPointerCompareExchange(t *testing.T) {
 	if a.Load() != &v2 {
 		t.Fatal("CompareExchange: value not updated")
 	}
+	if old = a.CompareExchange(&v1, &v3); old != &v2 || a.Load() != &v2 {
+		t.Fatal("CompareExchange must return the observed pointer and leave it unchanged on mismatch")
+	}
 
 	// CompareExchangeRelaxed
 	old = a.CompareExchangeRelaxed(&v2, &v3)
