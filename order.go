@@ -16,6 +16,12 @@ package atomix
 // This is useful for operating on shared memory (e.g., io_uring rings)
 // where wrapper types cannot be used.
 //
+// For Go references, use [Pointer]. Raw operations on *unsafe.Pointer can
+// bypass escape analysis and GC write barriers. Keep each target alive at
+// a stable address independently of the slot while stored and until all
+// readers finish using it. Even clearing the slot must be safe without a
+// GC write barrier.
+//
 // Alignment: Pointers must be naturally aligned (int32 → 4-byte, int64 → 8-byte).
 // Go guarantees alignment for declared variables. Unaligned pointers from unsafe
 // operations may cause undefined behavior on some architectures.

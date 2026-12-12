@@ -49,12 +49,12 @@ go get code.hybscloud.com/atomix
 
 ### オーダリングの選択
 
-デフォルトメソッド（オーダリングサフィックスなし）使用：
+接尾辞のないメソッドは、少なくとも次のメモリ順序を保証する。
 - Load 操作：Relaxed
 - Store 操作：Relaxed
 - 読み取り-変更-書き込み操作：AcqRel
 
-**注意：** sync/atomic 操作は逐次一貫性を持つ。atomix は Load と Store で Relaxed をデフォルトとし、ウィークオーダーアーキテクチャで異なる命令にマッピングされる（例：ARM64 の LDR と LDAR）。acquire/release の同期辺が必要な場合は `LoadAcquire`/`StoreRelease` を使用すること。
+ゴルーチン間でデータを公開するには `StoreRelease` と `LoadAcquire` を使う。arm64 では、`Uint64.LoadRelaxed` は `LDR` を、`Uint64.LoadAcquire` は `LDAR` を使う。
 
 ### オーダリング選択表
 
@@ -79,6 +79,8 @@ go get code.hybscloud.com/atomix
 | `Uintptr` | 8 バイト | ポインタサイズ整数 |
 | `Pointer[T]` | 8 バイト | ジェネリックアトミックポインタ |
 | `Int128`, `Uint128` | 16 バイト | 128 ビット整数（16 バイトアラインメント必要） |
+
+Go の参照には `Pointer[T]` を使う。参照先の生存を維持し、接尾辞が `Relaxed` でも逐次一貫性を保証する。
 
 ### パディング型
 
@@ -139,6 +141,8 @@ atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
 ```
 
 ポインタ API はラッパー型ではなく、生の `*int32`、`*int64` などを操作する。アトミック変数がラッパー型を使用できない場合（カーネル共有構造体のフィールドなど）に有用。
+
+`*unsafe.Pointer` を扱う `MemoryOrder` のメソッドは、GC の書き込みバリアを省略することがある。ポインタの格納中と、すべての読み手が使い終わるまでは、呼び出し側がスロットとは別の手段で参照先を保持し、アドレスを固定する。`nil` への更新も含め、書き込みバリアなしで安全に更新できる場合に限って使う。
 
 ## 128 ビット操作
 

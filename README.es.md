@@ -49,12 +49,12 @@ La biblioteca implementa cuatro ordenamientos del modelo de memoria C++11:
 
 ### Selección de Ordenamiento
 
-Los métodos por defecto (sin sufijo de ordenamiento) usan:
+Los métodos sin sufijo garantizan como mínimo los siguientes órdenes de memoria.
 - Operaciones Load: Relaxed
 - Operaciones Store: Relaxed
 - Operaciones lectura-modificación-escritura: AcqRel
 
-**Nota:** Las operaciones de sync/atomic son secuencialmente consistentes. atomix usa Relaxed por defecto para Load y Store, que se mapea a instrucciones distintas en arquitecturas débilmente ordenadas (ej. LDR vs LDAR en ARM64). Use `LoadAcquire`/`StoreRelease` cuando se requiera una sincronización acquire/release.
+Use `StoreRelease` y `LoadAcquire` para publicar datos entre goroutines. En arm64, `Uint64.LoadRelaxed` usa `LDR` y `Uint64.LoadAcquire` usa `LDAR`.
 
 ### Matriz de Selección de Ordenamiento
 
@@ -79,6 +79,8 @@ Los métodos por defecto (sin sufijo de ordenamiento) usan:
 | `Uintptr` | 8 bytes | Entero tamaño de puntero |
 | `Pointer[T]` | 8 bytes | Puntero atómico genérico |
 | `Int128`, `Uint128` | 16 bytes | Enteros de 128 bits (requiere alineación de 16 bytes) |
+
+Use `Pointer[T]` para las referencias de Go. Mantiene vivo el objeto y garantiza la consistencia secuencial incluso con el sufijo `Relaxed`.
 
 ### Tipos con Padding
 
@@ -139,6 +141,8 @@ atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
 ```
 
 La API de punteros opera sobre `*int32`, `*int64`, etc., crudos en lugar de tipos wrapper. Es útil cuando las variables atómicas no pueden usar tipos wrapper (ej., campos en estructuras compartidas con el kernel).
+
+Los métodos de `MemoryOrder` sobre `*unsafe.Pointer` pueden omitir la barrera de escritura del recolector de basura. Mantenga el objeto vivo en una dirección estable por otros medios mientras su puntero esté almacenado y hasta que todos los lectores terminen de usarlo. Toda actualización, incluso borrar el puntero, debe ser segura sin esa barrera.
 
 ## Operaciones de 128 bits
 

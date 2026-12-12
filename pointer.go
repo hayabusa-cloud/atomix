@@ -4,155 +4,156 @@
 
 package atomix
 
-import "code.hybscloud.com/atomix/internal/arch"
-
-import "unsafe"
-
-// Load atomically loads and returns the pointer with relaxed ordering.
+// Load atomically returns the stored pointer.
 //
 //go:nosplit
 func (a *Pointer[T]) Load() *T {
-	return (*T)(arch.LoadPointerRelaxed(&a.v))
+	return a.v.Load()
 }
 
-// LoadRelaxed atomically loads and returns the pointer with relaxed ordering.
+// LoadRelaxed provides the same guarantees as [Pointer.Load].
 //
 //go:nosplit
 func (a *Pointer[T]) LoadRelaxed() *T {
-	return (*T)(arch.LoadPointerRelaxed(&a.v))
+	return a.v.Load()
 }
 
-// LoadAcquire atomically loads and returns the pointer with acquire ordering.
+// LoadAcquire provides the same guarantees as [Pointer.Load].
 //
 //go:nosplit
 func (a *Pointer[T]) LoadAcquire() *T {
-	return (*T)(arch.LoadPointerAcquire(&a.v))
+	return a.v.Load()
 }
 
-// Store atomically stores val with relaxed ordering.
+// Store atomically stores val.
 //
 //go:nosplit
 func (a *Pointer[T]) Store(val *T) {
-	arch.StorePointerRelaxed(&a.v, unsafe.Pointer(val))
+	a.v.Store(val)
 }
 
-// StoreRelaxed atomically stores val with relaxed ordering.
+// StoreRelaxed provides the same guarantees as [Pointer.Store].
 //
 //go:nosplit
 func (a *Pointer[T]) StoreRelaxed(val *T) {
-	arch.StorePointerRelaxed(&a.v, unsafe.Pointer(val))
+	a.v.Store(val)
 }
 
-// StoreRelease atomically stores val with release ordering.
+// StoreRelease provides the same guarantees as [Pointer.Store].
 //
 //go:nosplit
 func (a *Pointer[T]) StoreRelease(val *T) {
-	arch.StorePointerRelease(&a.v, unsafe.Pointer(val))
+	a.v.Store(val)
 }
 
-// Swap atomically swaps the pointer and returns the old value with acquire-release ordering.
+// Swap atomically stores new and returns the previous pointer.
 //
 //go:nosplit
 func (a *Pointer[T]) Swap(new *T) *T {
-	return (*T)(arch.SwapPointerAcqRel(&a.v, unsafe.Pointer(new)))
+	return a.v.Swap(new)
 }
 
-// SwapRelaxed atomically swaps the pointer with relaxed ordering.
+// SwapRelaxed provides the same guarantees as [Pointer.Swap].
 //
 //go:nosplit
 func (a *Pointer[T]) SwapRelaxed(new *T) *T {
-	return (*T)(arch.SwapPointerRelaxed(&a.v, unsafe.Pointer(new)))
+	return a.v.Swap(new)
 }
 
-// SwapAcquire atomically swaps the pointer with acquire ordering.
+// SwapAcquire provides the same guarantees as [Pointer.Swap].
 //
 //go:nosplit
 func (a *Pointer[T]) SwapAcquire(new *T) *T {
-	return (*T)(arch.SwapPointerAcquire(&a.v, unsafe.Pointer(new)))
+	return a.v.Swap(new)
 }
 
-// SwapRelease atomically swaps the pointer with release ordering.
+// SwapRelease provides the same guarantees as [Pointer.Swap].
 //
 //go:nosplit
 func (a *Pointer[T]) SwapRelease(new *T) *T {
-	return (*T)(arch.SwapPointerRelease(&a.v, unsafe.Pointer(new)))
+	return a.v.Swap(new)
 }
 
-// SwapAcqRel atomically swaps the pointer with acquire-release ordering.
+// SwapAcqRel provides the same guarantees as [Pointer.Swap].
 //
 //go:nosplit
 func (a *Pointer[T]) SwapAcqRel(new *T) *T {
-	return (*T)(arch.SwapPointerAcqRel(&a.v, unsafe.Pointer(new)))
+	return a.v.Swap(new)
 }
 
-// CompareAndSwap atomically compares and swaps with acquire-release ordering.
-// Returns true if the swap was performed.
+// CompareAndSwap atomically replaces old with new and reports whether it succeeded.
 //
 //go:nosplit
 func (a *Pointer[T]) CompareAndSwap(old, new *T) bool {
-	return arch.CasPointerAcqRel(&a.v, unsafe.Pointer(old), unsafe.Pointer(new))
+	return a.v.CompareAndSwap(old, new)
 }
 
-// CompareAndSwapRelaxed atomically compares and swaps with relaxed ordering.
+// CompareAndSwapRelaxed provides the same guarantees as [Pointer.CompareAndSwap].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareAndSwapRelaxed(old, new *T) bool {
-	return arch.CasPointerRelaxed(&a.v, unsafe.Pointer(old), unsafe.Pointer(new))
+	return a.v.CompareAndSwap(old, new)
 }
 
-// CompareAndSwapAcquire atomically compares and swaps with acquire ordering.
+// CompareAndSwapAcquire provides the same guarantees as [Pointer.CompareAndSwap].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareAndSwapAcquire(old, new *T) bool {
-	return arch.CasPointerAcquire(&a.v, unsafe.Pointer(old), unsafe.Pointer(new))
+	return a.v.CompareAndSwap(old, new)
 }
 
-// CompareAndSwapRelease atomically compares and swaps with release ordering.
+// CompareAndSwapRelease provides the same guarantees as [Pointer.CompareAndSwap].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareAndSwapRelease(old, new *T) bool {
-	return arch.CasPointerRelease(&a.v, unsafe.Pointer(old), unsafe.Pointer(new))
+	return a.v.CompareAndSwap(old, new)
 }
 
-// CompareAndSwapAcqRel atomically compares and swaps with acquire-release ordering.
+// CompareAndSwapAcqRel provides the same guarantees as [Pointer.CompareAndSwap].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareAndSwapAcqRel(old, new *T) bool {
-	return arch.CasPointerAcqRel(&a.v, unsafe.Pointer(old), unsafe.Pointer(new))
+	return a.v.CompareAndSwap(old, new)
 }
 
-// CompareExchange atomically compares and swaps, returning the old pointer.
-// Uses acquire-release ordering.
+// CompareExchange atomically replaces old with new if the current pointer equals old.
+// It returns the observed pointer. A return value equal to old indicates success.
+// It may retry if another writer changes the pointer between the load and the swap.
 //
 //go:nosplit
 func (a *Pointer[T]) CompareExchange(old, new *T) *T {
-	return (*T)(arch.CaxPointerAcqRel(&a.v, unsafe.Pointer(old), unsafe.Pointer(new)))
+	for {
+		prev := a.v.Load()
+		if prev != old || a.v.CompareAndSwap(old, new) {
+			return prev
+		}
+	}
 }
 
-// CompareExchangeRelaxed atomically compares and swaps with relaxed ordering.
+// CompareExchangeRelaxed provides the same guarantees as [Pointer.CompareExchange].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareExchangeRelaxed(old, new *T) *T {
-	return (*T)(arch.CaxPointerRelaxed(&a.v, unsafe.Pointer(old), unsafe.Pointer(new)))
+	return a.CompareExchange(old, new)
 }
 
-// CompareExchangeAcquire atomically compares and swaps with acquire ordering.
+// CompareExchangeAcquire provides the same guarantees as [Pointer.CompareExchange].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareExchangeAcquire(old, new *T) *T {
-	return (*T)(arch.CaxPointerAcquire(&a.v, unsafe.Pointer(old), unsafe.Pointer(new)))
+	return a.CompareExchange(old, new)
 }
 
-// CompareExchangeRelease atomically compares and swaps with release ordering.
+// CompareExchangeRelease provides the same guarantees as [Pointer.CompareExchange].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareExchangeRelease(old, new *T) *T {
-	return (*T)(arch.CaxPointerRelease(&a.v, unsafe.Pointer(old), unsafe.Pointer(new)))
+	return a.CompareExchange(old, new)
 }
 
-// CompareExchangeAcqRel atomically compares and swaps with acquire-release ordering.
+// CompareExchangeAcqRel provides the same guarantees as [Pointer.CompareExchange].
 //
 //go:nosplit
 func (a *Pointer[T]) CompareExchangeAcqRel(old, new *T) *T {
-	return (*T)(arch.CaxPointerAcqRel(&a.v, unsafe.Pointer(old), unsafe.Pointer(new)))
+	return a.CompareExchange(old, new)
 }

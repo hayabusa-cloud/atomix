@@ -49,12 +49,12 @@ go get code.hybscloud.com/atomix
 
 ### 内存序选择
 
-默认方法（无内存序后缀）使用：
+无内存序后缀的方法至少保证以下内存序。
 - 加载操作：Relaxed
 - 存储操作：Relaxed
 - 读-修改-写操作：AcqRel
 
-**注意：** sync/atomic 操作是顺序一致的。atomix 的 Load 和 Store 默认使用 Relaxed，在弱序架构上映射为不同的指令（如 ARM64 上 LDR 与 LDAR）。需要 acquire/release 同步边时，请使用 `LoadAcquire`/`StoreRelease`。
+使用 `StoreRelease` 和 `LoadAcquire` 在 goroutine 之间发布数据。在 arm64 上，`Uint64.LoadRelaxed` 使用 `LDR`，`Uint64.LoadAcquire` 使用 `LDAR`。
 
 ### 内存序选择矩阵
 
@@ -79,6 +79,8 @@ go get code.hybscloud.com/atomix
 | `Uintptr` | 8 字节 | 指针大小的整数 |
 | `Pointer[T]` | 8 字节 | 泛型原子指针 |
 | `Int128`, `Uint128` | 16 字节 | 128 位整数（需要 16 字节对齐） |
+
+Go 引用请使用 `Pointer[T]`。它能让目标对象保持可达，即使方法带有 `Relaxed` 后缀，也保证顺序一致性。
 
 ### 填充类型
 
@@ -139,6 +141,8 @@ atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
 ```
 
 指针 API 操作原始的 `*int32`、`*int64` 等，而非包装类型。当原子变量无法使用包装类型时（如内核共享结构中的字段）很有用。
+
+`MemoryOrder` 操作 `*unsafe.Pointer` 时可能跳过 GC 写屏障。在槽中存有该指针期间，以及所有读取方用完该指针之前，调用方必须通过独立于槽的方式让目标对象存活并保持地址稳定。所有更新（包括清空槽）都必须能在没有写屏障的情况下安全完成。
 
 ## 128 位操作
 

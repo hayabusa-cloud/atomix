@@ -19,9 +19,8 @@
 //   - [Release]: Orders prior accesses before the store (prior writes for default arm64 128-bit stores)
 //   - [AcqRel]: Acquire + Release; for read-modify-write operations
 //
-// Unlike sync/atomic which provides sequential consistency, this package
-// allows choosing the minimal ordering required for weakly-ordered
-// architectures (ARM, RISC-V).
+// Choose the weakest ordering your algorithm requires. [Pointer] always
+// provides sequential consistency for Go references.
 //
 // # Two APIs
 //
@@ -42,6 +41,9 @@
 // The pointer-based API uses [MemoryOrder] constants as method receivers.
 // Unknown orderings use the fallback orderings Load→Acquire, Store→Release,
 // and RMW→AcqRel.
+//
+// Raw operations on *unsafe.Pointer require the caller to manage pointer
+// lifetimes and ensure updates need no GC write barrier. See [MemoryOrder].
 //
 // # Types
 //
@@ -65,10 +67,9 @@
 // CompareAndSwap, CompareExchange, arithmetic, bitwise, min/max, and
 // increment/decrement operations where defined for the value kind.
 //
-// Default methods use: Load=Relaxed, Store=Relaxed, RMW=AcqRel.
-// Note: sync/atomic operations are sequentially consistent. atomix defaults to
-// Relaxed for Load and Store; use LoadAcquire/StoreRelease when an
-// acquire/release synchronization edge is required.
+// The default minimum orderings are Relaxed for Load and Store and AcqRel
+// for read-modify-write operations. Use LoadAcquire and StoreRelease when
+// an acquire/release synchronization edge is required.
 //
 // Return value semantics:
 //   - Wrapper Add/Sub/Inc/Dec return the NEW value (after the operation)

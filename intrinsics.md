@@ -4,6 +4,8 @@ Reference documentation for Go compiler intrinsics in atomix. Intrinsics replace
 
 **Status:** Implemented for AMD64 and ARM64 32/64-bit and pointer-sized operations. RISC-V and LoongArch use assembly stubs. 128-bit operations use assembly stubs on all architectures.
 
+The pointer intrinsics below apply to raw [`MemoryOrder` methods](README.md#pointer-based-api). For Go references, `Pointer[T]` uses `sync/atomic.Pointer[T]`.
+
 ## Instruction Mapping
 
 ### ARM64 (LSE)

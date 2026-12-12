@@ -4,7 +4,7 @@
 
 package atomix
 
-import "unsafe"
+import "sync/atomic"
 
 // Bool represents an atomic boolean.
 //
@@ -60,13 +60,13 @@ type Uintptr struct {
 	v uintptr
 }
 
-// Pointer represents an atomic pointer to a value of type T.
+// Pointer atomically stores a Go pointer and keeps its target reachable.
+// All methods use [atomic.Pointer] and are sequentially consistent,
+// including those with a Relaxed suffix.
 //
-// The zero value is nil. Pointer is safe for concurrent use.
-// Must not be copied after first use.
+// The zero value holds nil. A Pointer must not be copied after first use.
 type Pointer[T any] struct {
-	_ noCopy
-	v unsafe.Pointer
+	v atomic.Pointer[T]
 }
 
 // Int128 represents an atomic 128-bit signed integer.

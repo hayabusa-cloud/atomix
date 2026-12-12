@@ -439,6 +439,42 @@ func TestPointerLoadStore(t *testing.T) {
 	}
 }
 
+func TestPointerRetainsLocal(t *testing.T) {
+	type slot = atomix.Pointer[int]
+	for _, tc := range []struct {
+		name    string
+		publish func(*slot, int)
+	}{
+		{"Store", func(p *slot, v int) { p.Store(&v) }},
+		{"StoreRelaxed", func(p *slot, v int) { p.StoreRelaxed(&v) }},
+		{"StoreRelease", func(p *slot, v int) { p.StoreRelease(&v) }},
+		{"Swap", func(p *slot, v int) { p.Swap(&v) }},
+		{"SwapRelaxed", func(p *slot, v int) { p.SwapRelaxed(&v) }},
+		{"SwapAcquire", func(p *slot, v int) { p.SwapAcquire(&v) }},
+		{"SwapRelease", func(p *slot, v int) { p.SwapRelease(&v) }},
+		{"SwapAcqRel", func(p *slot, v int) { p.SwapAcqRel(&v) }},
+		{"CompareAndSwap", func(p *slot, v int) { p.CompareAndSwap(nil, &v) }},
+		{"CompareAndSwapRelaxed", func(p *slot, v int) { p.CompareAndSwapRelaxed(nil, &v) }},
+		{"CompareAndSwapAcquire", func(p *slot, v int) { p.CompareAndSwapAcquire(nil, &v) }},
+		{"CompareAndSwapRelease", func(p *slot, v int) { p.CompareAndSwapRelease(nil, &v) }},
+		{"CompareAndSwapAcqRel", func(p *slot, v int) { p.CompareAndSwapAcqRel(nil, &v) }},
+		{"CompareExchange", func(p *slot, v int) { p.CompareExchange(nil, &v) }},
+		{"CompareExchangeRelaxed", func(p *slot, v int) { p.CompareExchangeRelaxed(nil, &v) }},
+		{"CompareExchangeAcquire", func(p *slot, v int) { p.CompareExchangeAcquire(nil, &v) }},
+		{"CompareExchangeRelease", func(p *slot, v int) { p.CompareExchangeRelease(nil, &v) }},
+		{"CompareExchangeAcqRel", func(p *slot, v int) { p.CompareExchangeAcqRel(nil, &v) }},
+	} {
+		// The second call can reuse the first call's stack frame.
+		var first, second slot
+		tc.publish(&first, 11)
+		tc.publish(&second, 22)
+		x, y := first.Load(), second.Load()
+		if x == nil || y == nil || x == y || *x != 11 || *y != 22 {
+			t.Errorf("%s did not retain two distinct local values", tc.name)
+		}
+	}
+}
+
 func TestPointerSwap(t *testing.T) {
 	var a atomix.Pointer[int]
 	v1, v2 := 1, 2
