@@ -343,6 +343,8 @@ Identity operations are optimized to simpler loads at compile time via rules in 
 
 Both base and Variant SSA ops are folded (e.g., `AtomicAdd64` and `AtomicAdd64Variant` both fold). Applied in the SSA generic rewrite pass before architecture-specific lowering.
 
+The load preserves the numeric result but can lose the release effect of the update. Avoid relying on these constant operations for publication with affected compilers. Use an explicit load when only a read is needed.
+
 ### Relaxed Memory Ordering Optimization
 
 On ARM64, relaxed operations use plain memory instructions:
