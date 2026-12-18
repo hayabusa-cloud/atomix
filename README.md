@@ -1,349 +1,211 @@
 # atomix
 
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/atomix.svg)](https://pkg.go.dev/code.hybscloud.com/atomix)
-[![Go Report Card](https://goreportcard.com/badge/github.com/hayabusa-cloud/atomix)](https://goreportcard.com/report/github.com/hayabusa-cloud/atomix)
+[![CI](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml/badge.svg)](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/atomix/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/atomix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Languages:** English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md) | [Français](README.fr.md)
-
 Atomic operations with explicit memory ordering for Go.
+
+**English** | [简体中文](./README.zh-CN.md) | [Español](./README.es.md) | [日本語](./README.ja.md) | [Français](./README.fr.md)
 
 ## Overview
 
-Go's `sync/atomic` provides atomic operations with sequential consistency. This library exposes C++11/C11 memory model orderings (Relaxed, Acquire, Release, AcqRel) through architecture-specific implementations.
+`atomix` lets you choose the memory order of each atomic operation. The right order depends on which writes a reader needs to see when it observes an update.
 
-```go
-import "code.hybscloud.com/atomix"
-
-var counter atomix.Int64
-
-// Method-based API with ordering suffix
-counter.AddRelaxed(1)    // Relaxed: no synchronization
-counter.Add(1)           // AcqRel: default RMW ordering
-
-// Pointer-based API for raw memory
-var flags int32
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-```
+For a [byte counter](#count-bytes), `AddRelaxed` is enough if only the total matters. To [publish a message](#publish-a-message), the writer sets a ready flag with `StoreRelease`. When `LoadAcquire` sees the flag set, the reader can safely read the message.
 
 ## Installation
+
+Build `atomix` and its callers with the [Atomix Go compiler](https://github.com/hayabusa-cloud/go/releases) based on Go 1.27 or later. After [selecting the toolchain](#compiler-intrinsics), add `atomix` to your project.
 
 ```bash
 go get code.hybscloud.com/atomix
 ```
 
-**Requirements:** Go 1.27+
+## Usage
 
-## Memory Ordering
+### Count bytes
 
-The library implements four orderings from the C++11 memory model:
-
-| Ordering | Semantics |
-|----------|-----------|
-| **Relaxed** | Atomicity only. No synchronization or ordering constraints. |
-| **Acquire** | Subsequent reads/writes cannot be reordered before this load. Pairs with Release stores. |
-| **Release** | Publishes prior writes to an acquiring reader. Also orders prior reads, except for default arm64 128-bit stores. |
-| **AcqRel** | Combines Acquire and Release semantics. For read-modify-write operations. |
-
-### Ordering Selection
-
-Methods without an ordering suffix guarantee at least the following orderings.
-- Load operations: Relaxed
-- Store operations: Relaxed
-- Read-modify-write operations: AcqRel
-
-Use `StoreRelease` and `LoadAcquire` to publish data between goroutines. On arm64, `Uint64.LoadRelaxed` uses `LDR` and `Uint64.LoadAcquire` uses `LDAR`.
-
-### Ordering Selection Matrix
-
-| Use Case | Ordering | Rationale |
-|----------|----------|-----------|
-| Statistics counters | Relaxed | No synchronization needed; eventual consistency acceptable |
-| Reference counting | AcqRel | Ensures visibility of object state before deallocation |
-| Producer-consumer flags | Release/Acquire | Producer releases data, consumer acquires |
-| Spinlock acquire | Acquire | Critical section reads must see prior writes |
-| Spinlock release | Release | Critical section writes must complete before unlock |
-| Sequence locks | AcqRel | Both directions need ordering |
-
-## Types
-
-### Value Types
-
-| Type | Size | Description |
-|------|------|-------------|
-| `Bool` | 4 bytes | Atomic boolean (backed by uint32) |
-| `Int32`, `Uint32` | 4 bytes | 32-bit integers |
-| `Int64`, `Uint64` | 8 bytes | 64-bit integers |
-| `Uintptr` | 8 bytes | Pointer-sized integer |
-| `Pointer[T]` | 8 bytes | Generic atomic pointer |
-| `Int128`, `Uint128` | 16 bytes | 128-bit integers (requires 16-byte alignment) |
-
-Use `Pointer[T]` for Go references. It keeps the target reachable and provides sequential consistency even with a `Relaxed` suffix.
-
-### Padded Types
-
-Padded variants (`Int64Padded`, `Uint64Padded`, etc.) occupy a full cache line (64 bytes) to prevent false sharing when multiple atomic variables are accessed by different CPU cores.
+Each call to `AddRelaxed` returns the running total. Here, adding 64 bytes and then another 128 gives `64` followed by `192`.
 
 ```go
-// Without padding: variables may share cache line, causing contention
-var a, b atomix.Int64  // May be adjacent in memory
-
-// With padding: each variable occupies its own cache line
-var a, b atomix.Int64Padded  // 64-byte separation guaranteed
+var bytes atomix.Uint64
+fmt.Println(bytes.AddRelaxed(64))
+fmt.Println(bytes.AddRelaxed(128))
 ```
+
+### Publish a message
+
+The writer prepares `"ping"` before setting the ready flag. Two calls to `tryRead`, one before `StoreRelease` and one after, show how publication affects the reader.
+
+```go
+var message string
+var ready atomix.Bool
+tryRead := func() (string, bool) {
+	if !ready.LoadAcquire() {
+		return "", false
+	}
+	return message, true
+}
+
+message = "ping"
+_, ok := tryRead()
+fmt.Println(ok)
+
+ready.StoreRelease(true)
+fmt.Println(tryRead())
+```
+
+The first call reports `false` without reading `message`. On the second call, `LoadAcquire` observes the `true` written by `StoreRelease`, so `tryRead` returns the message and the program prints `ping true`.
+
+This flag is sufficient for a single handoff. Before [reusing the same storage](agents/publication.md), the writer must also know that the reader has finished.
+
+Run all six [examples](example_test.go) from the `atomix` module root.
+
+```bash
+go test -timeout=120s -run '^Example' -v .
+```
+
+## Memory ordering
+
+Go’s [`sync/atomic`](https://go.dev/ref/mem#atomic) provides sequential consistency for all its operations. In `atomix`, you can specify the order of an individual operation with a suffix, as in `LoadAcquire` and `StoreRelease`.
+
+For integers and booleans, `Load` and `Store` default to `Relaxed`. Read-modify-write operations such as `Add` and `Swap` default to `AcqRel`.
+
+| Order | Guarantee |
+|---|---|
+| `Relaxed` | The access is atomic at a supported width and imposes no ordering on other accesses. |
+| `Acquire` | Later accesses cannot move before this operation. |
+| `Release` | Earlier accesses cannot move past this operation, subject to the [arm64 restriction on pair stores](#128-bit-operations). |
+| `AcqRel` | A read-modify-write operation provides both acquire and release ordering. |
+
+Use `StoreRelease` to publish data. An update that leaves the value unchanged may perform only a load. For example, `Max` and `Min` can return after a relaxed load, and the compiler can [fold constant updates](intrinsics.md#constant-folding) such as `Add(0)` into loads.
 
 ## Operations
 
-| Operation | Returns | Description |
-|-----------|---------|-------------|
-| `Load` | value | Atomic read |
-| `Store` | — | Atomic write |
-| `Swap` | old value | Atomic exchange |
-| `CompareAndSwap` | bool | Returns true if exchange occurred |
-| `CompareExchange` | old value | Returns previous value regardless of success |
-| `Add`, `Sub` | new value | Atomic arithmetic |
-| `Inc`, `Dec` | new value | Atomic increment/decrement by 1 |
-| `And`, `Or`, `Xor` | old value | Atomic bitwise operations |
-| `Max`, `Min` | old value | Atomic maximum/minimum |
+Use `CompareAndSwap` when you only need to know whether the exchange succeeded. In a retry loop, `CompareExchange` lets you reuse the value it observed on a failed attempt.
 
-**Return value semantics:** Wrapper Add/Sub/Inc/Dec and pointer-based 32/64/uintptr Add/Sub return the **new** value. Pointer-based `MemoryOrder.AddInt128` and `MemoryOrder.AddUint128` return the **old** value. Swap/And/Or/Xor/Max/Min return the **old** value.
+| Operation | Result |
+|---|---|
+| `CompareAndSwap` | Whether the exchange succeeded |
+| `CompareExchange` | Value observed on success or failure |
+| `Swap`, `And`, `Or`, `Xor`, `Max`, `Min` | Previous value |
+| Typed `Add` and `Sub`, plus `Inc` and `Dec` on 128-bit values | Updated value |
+| `MemoryOrder` additions on 32-bit, 64-bit and `uintptr` fields | Updated value |
+| `MemoryOrder.AddInt128` and `MemoryOrder.AddUint128` | Previous pair |
 
-### CompareAndSwap vs CompareExchange
+### Retry a reservation
+
+The initial load finds two free slots. The call to `CompareAndSwap` simulates another caller taking one of them before the reservation loop begins. The exchange succeeds, so the program prints `true`.
 
 ```go
-// CompareAndSwap: returns success/failure
-if v.CompareAndSwap(old, new) {
-    // Success
+var free atomix.Uint32
+free.Store(2)
+want := free.Load()
+fmt.Println(free.CompareAndSwap(2, 1))
+
+for want != 0 {
+	seen := free.CompareExchange(want, want-1)
+	if seen == want {
+		fmt.Println("remaining", want-1)
+		break
+	}
+	fmt.Println("retry", seen)
+	want = seen
 }
-
-// CompareExchange: returns previous value (enables CAS loops without separate Load)
-for {
-    old := v.Load()
-    new := transform(old)
-    if v.CompareExchange(old, new) == old {
-        break  // Success
-    }
-}
 ```
 
-## Pointer-Based API
+The first `CompareExchange` expects `2` and finds `1`. The loop prints `retry 1` and uses the observed value to reserve the last slot without another load. It then prints `remaining 0`. If the loop observes zero, it exits before subtracting.
 
-For interoperation with memory-mapped regions, shared memory, or io_uring rings:
+## Types
+
+For individual fields, use `Bool`, `Int32`, `Uint32`, `Int64`, `Uint64`, or `Uintptr`. Each type’s zero value is ready to use in properly aligned storage. Align 32-bit words to 4 bytes and 64-bit words to 8 bytes, even on 32-bit systems. Never copy an atomic value after first use.
+
+When different cores update adjacent counters, padding can reduce false sharing. In an array of `Uint64Padded`, counters are `CacheLineSize` bytes apart (64 bytes). Use `PlaceCacheAlignedUint64` to align the first counter as well.
+
+### Go references
+
+To share a configuration across goroutines, publish a pointer to an immutable snapshot. `Pointer[T]` uses `sync/atomic.Pointer[T]` to keep the object reachable. All its methods provide sequential consistency, including those with a `Relaxed` suffix.
 
 ```go
-var flags int32
+type Config struct{ Limit int }
+var current atomix.Pointer[Config]
+current.Store(&Config{Limit: 8})
+snapshot := current.Load()
 
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
+current.Store(&Config{Limit: 16})
+fmt.Println(snapshot.Limit, current.Load().Limit)
 ```
 
-The pointer-based API operates on raw `*int32`, `*int64`, etc., rather than wrapper types. This is useful when atomic variables cannot use wrapper types (e.g., fields in kernel-shared structures).
+Replacing the configuration leaves the reader’s snapshot intact. Its limit remains `8`, while a fresh load sees `16`. If you need to modify a published object, synchronize access to its fields separately.
 
-`MemoryOrder` methods on `*unsafe.Pointer` can bypass the GC write barrier. Keep each target alive at a stable address independently of the slot while stored and until all readers finish using it. Every update, including clearing the slot, must be safe without a write barrier.
+## Pointer-based API
 
-## 128-bit Operations
-
-128-bit atomics require 16-byte alignment. Use placement helpers for shared memory:
+A shared ring buffer may already define its tail index as a `uint32`. The `MemoryOrder` methods let you access that field directly. Here the writer advances the tail after filling the first slot.
 
 ```go
-buf := make([]byte, 32)
-_, ptr := atomix.PlaceAlignedUint128(buf, 0)
-ptr.Store(lo, hi)
+var slots [2]uint32
+var tail uint32
+slots[0] = 42
+atomix.Release.StoreUint32(&tail, 1)
 
-var v atomix.Uint128  // Ensure this variable is placed at a 16-byte aligned address
-v.Store(lo, hi)
+n := atomix.Acquire.LoadUint32(&tail)
+fmt.Println(slots[:n])
 ```
 
-| Architecture | 128-bit Implementation |
-|--------------|------------------------|
-| amd64 | `LOCK CMPXCHG16B` |
-| arm64 | `LDP`/`STP` and `CASP` |
-| riscv64, loong64 | Low-word LR/SC on riscv64 or LL/SC on loong64; not true 128-bit atomicity |
+The reader sees a tail of `1`, so it reads only the first slot and prints `[42]`. The second slot is still unpublished.
 
-On riscv64 and loong64, 128-bit `SwapAcquire`, `SwapRelease`, and `SwapAcqRel` alias the relaxed low-word swap path; use a separate 32/64-bit synchronization primitive or external synchronization when acquire/release publication is required.
+Raw pointer fields require additional care. Operations on `*unsafe.Pointer` can bypass escape analysis and GC write barriers. Keep the target alive at a stable address independently of the slot until the pointer has been removed and all readers have finished using it. Every update, including clearing the slot, must be safe without a write barrier.
 
-**Note:** 128-bit atomics are primarily useful for double-word CAS patterns (e.g., lock-free data structures with version counters).
+## 128-bit operations
 
-## Architecture Implementation
+`Uint128` and `Int128` take and return two 64-bit words, low word first. Both types require writable storage aligned to 16 bytes. Go does not guarantee this alignment for a standalone variable, so the example uses `PlaceAlignedUint128`. The 31-byte buffer accommodates the pair and up to 15 bytes of padding.
 
-### x86-64 (TSO)
+```go
+buf := make([]byte, 31)
+_, v := atomix.PlaceAlignedUint128(buf, 0)
+v.Store(^uint64(0), 0)
 
-x86-64 provides Total Store Ordering (TSO), a strong memory model where:
-- All loads have implicit acquire semantics
-- All stores have implicit release semantics
-- Store-load ordering requires explicit barrier (MFENCE) or locked instruction
+fmt.Println(v.Add(1, 0))
+fmt.Println(atomix.Relaxed.AddUint128(v, 1, 0))
+fmt.Println(v.Load())
+```
 
-Consequently, all ordering variants compile to identical machine code on x86-64. The primary role of explicit ordering on x86-64 is documentation and portability.
+Both additions print `0 1` for different reasons. `v.Add` carries into the high word and returns the updated pair. `AddUint128` returns the pair as it was before the second addition. The final `Load` shows that the pair now holds `1 1`.
 
-| Operation | Instruction | Notes |
-|-----------|-------------|-------|
-| Load | `MOV` | Plain memory access |
-| Store | `MOV` | Plain memory access |
-| Add | `LOCK XADD` | Instruction returns old operand; Add APIs that promise new values compute them after the instruction |
-| Swap | `XCHG` | Implicit LOCK |
-| CAS | `LOCK CMPXCHG` | |
-| And/Or/Xor | `LOCK CMPXCHG` loop | Returns old value via CAS loop |
-| CAS128 | `LOCK CMPXCHG16B` | |
+Whether concurrent readers can load both words atomically depends on the target architecture.
 
-Load and Store are implemented in pure Go for compiler inlining.
+| Target | Concurrent access to both words |
+|---|---|
+| amd64 | Atomic with `CMPXCHG16B`. |
+| arm64 | The default path requires LSE for `CASP` and LSE2 for aligned `LDP`/`STP` on Normal memory with Inner and Outer Write-Back cacheability, as on the Go heap. |
+| arm64 with `-tags=atomix_llsc` | Requires LSE. Loads and failed comparisons can write the observed pair back. |
+| riscv64, loong64 | Low-word LR/SC or LL/SC can leave the pair torn. All pair swaps use the relaxed path. Synchronize access to the pair externally. |
+| Other targets | The fallback uses `sync/atomic` for scalar values and accesses the two words of a pair separately. Synchronize the pair externally. |
 
-### ARM64 (Weakly Ordered)
+On default arm64 builds, a 128-bit release store uses `DMB ISHST` to publish earlier writes. If a read must precede that store, use an acquire load for the read.
 
-arm64 uses LSE instructions for 32/64-bit atomics. The suffix specifies the ordering.
+## Compiler intrinsics
 
-**Suffix meanings:** No suffix = Relaxed, `A` = Acquire, `L` = Release, `AL` = Acquire-Release
-
-| Operation | Relaxed | Acquire | Release | AcqRel |
-|-----------|---------|---------|---------|--------|
-| Load | `LDR` | `LDAR` | — | — |
-| Store | `STR` | — | `STLR` | — |
-| Add | `LDADD` | `LDADDA` | `LDADDL` | `LDADDAL` |
-| CAS | `CAS` | `CASA` | `CASL` | `CASAL` |
-| Swap | `SWP` | `SWPA` | `SWPL` | `SWPAL` |
-| And | `LDCLR`† | `LDCLRA` | `LDCLRL` | `LDCLRAL` |
-| Or | `LDSET` | `LDSETA` | `LDSETL` | `LDSETAL` |
-| Xor | `LDEOR` | `LDEORA` | `LDEORL` | `LDEORAL` |
-
-† `LDCLR` clears bits (AND with complement). To implement `And(mask)`, pass `~mask`.
-
-Relaxed load/store are implemented in pure Go for inlining. Other orderings use assembly with LSE instructions.
-
-#### 128-bit Operations
-
-| Build Tag | Instructions | Target Hardware |
-|-----------|--------------|-----------------|
-| (default) | `LDP`/`STP`, `CASP` | ARMv8.4+ with LSE2 |
-| `-tags=atomix_llsc` | `LDXP`/`STXP` | Older arm64 CPUs with LSE |
-
-On the default path, aligned pair loads and stores require Normal memory with Inner and Outer Write-Back cacheability, as on the Go heap. A 128-bit release store publishes earlier writes with `DMB ISHST`. To order an earlier read before the store, use an acquire load for that read. The LL/SC path needs writable storage even for loads and failed compare-exchange.
-
-### RISC-V 64-bit
-
-RISC-V RVWMO (Weak Memory Ordering) uses explicit fence instructions:
-
-| Operation | Implementation |
-|-----------|----------------|
-| Load Relaxed | `LD` |
-| Load Acquire | `LD` + `FENCE R,RW` |
-| Store Relaxed | `SD` |
-| Store Release | `FENCE RW,W` + `SD` |
-| RMW | `AMO` instructions with `.aq`/`.rl` modifiers |
-
-128-bit operations use low-word LR/SC emulation and may exhibit torn reads.
-
-### LoongArch 64-bit
-
-LoongArch uses DBAR (data barrier) instructions:
-
-| Operation | Implementation |
-|-----------|----------------|
-| Load Relaxed | `LD.D` |
-| Load Acquire | `LD.D` + `DBAR` |
-| Store Relaxed | `ST.D` |
-| Store Release | `DBAR` + `ST.D` |
-| RMW | `AM*_DB` instructions |
-
-128-bit operations use low-word LL/SC emulation and may exhibit torn reads.
-
-### Fallback
-
-Unsupported architectures use `sync/atomic`, which provides sequential consistency. 128-bit operations on fallback architectures are **not atomic** (two separate 64-bit operations).
-
-## Design Rationale
-
-### Explicit Memory Ordering
-
-1. **Instruction selection on weak architectures**: ARM64/RISC-V select different instructions based on ordering requirements
-2. **Documentation**: Ordering suffix documents synchronization intent
-3. **Portability**: Code explicitly specifies requirements rather than relying on architecture-specific guarantees
-4. **Correctness**: Makes memory ordering decisions explicit and reviewable
-
-### Comparison with sync/atomic
-
-sync/atomic provides one sequentially consistent ordering for all operations:
-- Single ordering contract across operations
-- Portable behavior across Go architectures
-- No per-operation ordering selection
-
-atomix targets:
-- Lock-free data structures
-- Kernel or hardware interface interoperation (io_uring, shared memory)
-- C/C++ ports that already carry explicit memory ordering
-- ARM64/RISC-V paths where explicit ordering controls instruction selection
-
-## Platform Support
-
-| Platform | Implementation |
-|----------|----------------|
-| linux/amd64 | Native assembly |
-| linux/arm64 | ARMv8.4+ with LSE2 by default |
-| linux/riscv64 | Native assembly (128-bit emulated) |
-| linux/loong64 | Native assembly (128-bit emulated) |
-| darwin/amd64, darwin/arm64 | Native assembly |
-| freebsd/amd64, freebsd/arm64 | Native assembly |
-| Other | sync/atomic fallback |
-
-## Compiler Intrinsics
-
-atomix provides a customized Go compiler that emits inline atomic instructions instead of function calls. This transforms function calls into single CPU instructions, eliminating call overhead.
-
-### Compiler Workflow
+On Linux or WSL2, the installer builds the latest Atomix compiler using Go 1.27 or later. With `curl`, `tar`, and `shasum` installed, run these commands from the repository root.
 
 ```bash
-# Install the latest Atomix compiler, or export COMPILER_TAG to select a release
 make install-compiler
-
-# Build with intrinsics
-make build
-
-# Test with intrinsics (120s timeout)
-make test
-
-# Run benchmarks with a longer timeout
-make bench
-
-# Verify intrinsics are applied
-make verify
+export GOROOT="$HOME/sdk/go-atomix"
+export PATH="$GOROOT/bin:$PATH"
+export GOTOOLCHAIN=local
+go version
 ```
 
-### What the Compiler Does
+To install a specific release, export `COMPILER_TAG` before running `make install-compiler`, then set `GOROOT` to `"$HOME/sdk/$COMPILER_TAG"`.
 
-The customized compiler adds SSA operations for atomix intrinsics:
+Once the compiler is ready, `make build` runs `go vet` and builds the package. Use `make test` to run the tests with the race detector, `make verify` to inspect the generated assembly, and `make bench` to run the benchmarks.
 
-| Operation | x86-64 | ARM64 |
-|-----------|--------|-------|
-| Load (Relaxed) | `MOV` | `LDR` |
-| Load (Acquire) | `MOV` | `LDAR` |
-| Store (Relaxed) | `MOV` | `STR` |
-| Store (Release) | `MOV` | `STLR` |
-| Add (AcqRel) | `LOCK XADD` | `LDADDAL` |
-| CAS | `LOCK CMPXCHG` | `CASAL` |
-
-**x86-64 TSO optimization:** Release stores use plain `MOV` instead of `XCHG`, leveraging x86-64's Total Store Ordering which provides implicit release semantics for all stores.
-
-### Manual Compiler Setup
-
-For a manual build, set `COMPILER_TAG` to the tag of a Go 1.27+ Atomix compiler release. [Compiler releases](https://github.com/hayabusa-cloud/go/releases)
-
-```bash
-# Clone the intrinsics compiler
-sdk="$HOME/sdk/$COMPILER_TAG"
-git clone --branch "$COMPILER_TAG" --depth 1 https://github.com/hayabusa-cloud/go.git "$sdk"
-
-# Build the compiler
-(cd "$sdk/src" && ./make.bash)
-
-# Use for atomix
-GOTOOLCHAIN=local GOROOT="$sdk" "$sdk/bin/go" build ./...
-```
-
-See [intrinsics.md](./intrinsics.md) for detailed implementation documentation.
+The compiler inlines supported 32-bit, 64-bit and pointer-sized operations on amd64 and arm64 (Linux, macOS and FreeBSD). On Linux, riscv64 and loong64 use assembly routines. See the [instruction mapping](intrinsics.md#instruction-mapping) for how the compiler implements each order.
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+[MIT](LICENSE).
 
-©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com/)
+©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)

@@ -35,7 +35,7 @@ type Uint32 struct {
 
 // Int64 represents an atomic 64-bit signed integer.
 //
-// The zero value is 0. Int64 is safe for concurrent use.
+// The zero value is 0. Align Int64 to 8 bytes, even on 32-bit systems.
 // Must not be copied after first use.
 type Int64 struct {
 	_ noCopy
@@ -44,7 +44,7 @@ type Int64 struct {
 
 // Uint64 represents an atomic 64-bit unsigned integer.
 //
-// The zero value is 0. Uint64 is safe for concurrent use.
+// The zero value is 0. Align Uint64 to 8 bytes, even on 32-bit systems.
 // Must not be copied after first use.
 type Uint64 struct {
 	_ noCopy
@@ -69,25 +69,21 @@ type Pointer[T any] struct {
 	v atomic.Pointer[T]
 }
 
-// Int128 represents an atomic 128-bit signed integer.
-//
-// The zero value is 0. Int128 is safe for concurrent use.
-// Must not be copied after first use.
-//
-// Int128 requires 16-byte alignment. Use [PlaceAlignedInt128] to ensure
-// proper alignment when embedding in byte slices or shared memory.
+// Int128 represents a 128-bit signed integer. Its zero value is 0.
+// Use [PlaceAlignedInt128] for writable, 16-byte-aligned storage.
+// Only supported amd64 and arm64 targets access the pair atomically.
+// On other targets, synchronize concurrent access externally.
+// An Int128 must not be copied after first use.
 type Int128 struct {
 	_ noCopy
 	v [16]byte
 }
 
-// Uint128 represents an atomic 128-bit unsigned integer.
-//
-// The zero value is 0. Uint128 is safe for concurrent use.
-// Must not be copied after first use.
-//
-// Uint128 requires 16-byte alignment. Use [PlaceAlignedUint128] to ensure
-// proper alignment when embedding in byte slices or shared memory.
+// Uint128 represents a 128-bit unsigned integer. Its zero value is 0.
+// Use [PlaceAlignedUint128] for writable, 16-byte-aligned storage.
+// Only supported amd64 and arm64 targets access the pair atomically.
+// On other targets, synchronize concurrent access externally.
+// A Uint128 must not be copied after first use.
 type Uint128 struct {
 	_ noCopy
 	v [16]byte

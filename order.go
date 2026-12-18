@@ -9,12 +9,12 @@ package atomix
 // MemoryOrder constants can be used as method receivers to perform atomic
 // operations on raw pointers:
 //
-//	var x int64
-//	atomix.Relaxed.StoreInt64(&x, 42)
-//	val := atomix.Acquire.LoadInt64(&x)
+//	var tail uint32
+//	atomix.Release.StoreUint32(&tail, 1)
+//	n := atomix.Acquire.LoadUint32(&tail)
 //
-// This is useful for operating on shared memory (e.g., io_uring rings)
-// where wrapper types cannot be used.
+// Use these methods when a shared layout such as an io_uring ring
+// already defines the field type.
 //
 // For Go references, use [Pointer]. Raw operations on *unsafe.Pointer can
 // bypass escape analysis and GC write barriers. Keep each target alive at
@@ -22,9 +22,9 @@ package atomix
 // readers finish using it. Even clearing the slot must be safe without a
 // GC write barrier.
 //
-// Alignment: Pointers must be naturally aligned (int32 → 4-byte, int64 → 8-byte).
-// Go guarantees alignment for declared variables. Unaligned pointers from unsafe
-// operations may cause undefined behavior on some architectures.
+// Align 32-bit words to 4 bytes, 64-bit words to 8 bytes and 128-bit pairs
+// to 16 bytes. For a caller-provided buffer, use the placement helpers
+// such as [PlaceAlignedUint128].
 type MemoryOrder uint8
 
 const (

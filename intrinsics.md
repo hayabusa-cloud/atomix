@@ -1,8 +1,8 @@
 # Compiler Intrinsics
 
-Reference documentation for Go compiler intrinsics in atomix. Intrinsics replace assembly-stub calls with inline CPU instructions, eliminating call overhead such as stack frames, register spills, and prologue or epilogue sequences.
+The [Atomix Go compiler](README.md#compiler-intrinsics) recognizes direct calls to supported functions in `code.hybscloud.com/atomix/internal/arch`. On amd64 and arm64 it lowers 32-bit, 64-bit and pointer-sized operations to inline instructions. On riscv64 and loong64 these operations use assembly routines. The compiler leaves [128-bit operations](README.md#128-bit-operations) to the package.
 
-**Status:** Implemented for AMD64 and ARM64 32/64-bit and pointer-sized operations. RISC-V and LoongArch use assembly stubs. 128-bit operations use assembly stubs on all architectures.
+An ordering suffix states the guarantee a caller can use. The selected instructions may provide stronger ordering. For example, `Uint64.AddRelaxed` currently uses `LDADDAL` on arm64. Use [release and acquire](README.md#publish-a-message) to communicate readiness explicitly.
 
 The pointer intrinsics below apply to raw [`MemoryOrder` methods](README.md#pointer-based-api). For Go references, `Pointer[T]` uses `sync/atomic.Pointer[T]`.
 
@@ -35,7 +35,7 @@ ARM64 Large System Extensions provide atomic instructions with explicit memory o
 
 Load and store intrinsics use the ordering-specific forms above. Current branchless ARM64 LSE intrinsics for `Swap`, `CAS`, `Add`, `And`, `Or`, and `Xor` intentionally emit the `AL` form for every requested ordering. `CAX` uses a direct compare-and-exchange SSA path and lowers to the backend LL/SC sequence on ARM64.
 
-**Return value note:** All LSE atomic RMW instructions (`LDADD`, `SWP`, `LDSET`, etc.) return the **old** value. atomix's `Add` returns the **new** value, so the intrinsic must compute `new = old + delta` after the instruction. `Swap`/`And`/`Or`/`Xor` return the old value directly (no conversion needed).
+`LDADD` returns the previous value. When the caller uses the updated total from a scalar `Add`, the compiler computes `old + delta`. `Swap`, `And`, `Or` and `Xor` return the previous value directly.
 
 **sync/atomic comparison:** Go's sync/atomic exposes one sequentially consistent contract. atomix exposes explicit per-ordering operations.
 
@@ -43,7 +43,7 @@ Load and store intrinsics use the ordering-specific forms above. Current branchl
 
 **Status: Intrinsified (TSO)**
 
-x86-64 Total Store Ordering provides implicit acquire/release. All orderings compile to identical code:
+On x86-64, Total Store Ordering lets the compiler use the same instructions for relaxed and acquire loads and for relaxed and release stores.
 
 | Operation | Instruction | Notes |
 |-----------|-------------|-------|
@@ -65,33 +65,29 @@ x86-64 Total Store Ordering provides implicit acquire/release. All orderings com
 
 **Status: Assembly stubs (not yet intrinsified)**
 
-RISC-V provides AMO instructions with `.aq` (acquire) and `.rl` (release) modifiers:
+The [riscv64 routines](internal/arch/asm_riscv64.s) share the same read-modify-write sequence across orderings. Go’s assembler sets the acquire and release bits for the AMO instructions. These are the 64-bit forms.
 
-| Operation | Relaxed | Acquire | Release | AcqRel |
-|-----------|---------|---------|---------|--------|
-| Load | `LD` | `LD` + `FENCE R,RW` | — | — |
-| Store | `SD` | — | `FENCE RW,W` + `SD` | — |
-| Add | `AMOADD.D` | `AMOADD.D.AQ` | `AMOADD.D.RL` | `AMOADD.D.AQRL` |
-| Swap | `AMOSWAP.D` | `AMOSWAP.D.AQ` | `AMOSWAP.D.RL` | `AMOSWAP.D.AQRL` |
-| And | `AMOAND.D` | `AMOAND.D.AQ` | `AMOAND.D.RL` | `AMOAND.D.AQRL` |
-| Or | `AMOOR.D` | `AMOOR.D.AQ` | `AMOOR.D.RL` | `AMOOR.D.AQRL` |
-| Xor | `AMOXOR.D` | `AMOXOR.D.AQ` | `AMOXOR.D.RL` | `AMOXOR.D.AQRL` |
-| CAS | `LR.D`/`SC.D` | `LR.D.AQ`/`SC.D` | `LR.D`/`SC.D.RL` | `LR.D.AQ`/`SC.D.RL` |
-
-**Return value note:** AMO instructions return the **old** value. atomix's `Add` returns the **new** value, requiring post-instruction addition.
+| Operation | Instructions |
+|---|---|
+| Load | `LD`, followed by `FENCE` for acquire |
+| Store | `SD`, preceded by `FENCE` for release |
+| Add | `AMOADD.D.AQRL` followed by addition to return the new total |
+| Swap | `AMOSWAP.D.AQRL` |
+| And, Or, Xor | `AMOAND.D.AQRL`, `AMOOR.D.AQRL`, `AMOXOR.D.AQRL` |
+| Compare and swap or exchange | `LR.D.AQ` and, on a match, `SC.D.RL` |
 
 ### LoongArch
 
 **Status: Assembly stubs (not yet intrinsified)**
 
-LoongArch uses `AM*_DB` instructions (DB = double-barrier, sequential consistency) and `DBAR` for explicit barriers:
+The [loong64 routines](internal/arch/asm_loong64.s) use the barrier forms of atomic add and swap even for relaxed operations. Ordered add and swap also issue `DBAR` before the update for release and after it for acquire.
 
 | Operation | Relaxed | Acquire | Release | AcqRel |
 |-----------|---------|---------|---------|--------|
 | Load | `LD.D` | `LD.D` + `DBAR` | — | — |
 | Store | `ST.D` | — | `DBAR` + `ST.D` | — |
-| Add | `AMADD.D` | `AMADD_DB.D` | `AMADD_DB.D` | `AMADD_DB.D` |
-| Swap | `AMSWAP.D` | `AMSWAP_DB.D` | `AMSWAP_DB.D` | `AMSWAP_DB.D` |
+| Add | `AMADD_DB.D` | `AMADD_DB.D` + `DBAR` | `DBAR` + `AMADD_DB.D` | Both barriers |
+| Swap | `AMSWAP_DB.D` | `AMSWAP_DB.D` + `DBAR` | `DBAR` + `AMSWAP_DB.D` | Both barriers |
 | And | `AMAND.D` | `AMAND_DB.D` | `AMAND_DB.D` | `AMAND_DB.D` |
 | Or | `AMOR.D` | `AMOR_DB.D` | `AMOR_DB.D` | `AMOR_DB.D` |
 | Xor | `AMXOR.D` | `AMXOR_DB.D` | `AMXOR_DB.D` | `AMXOR_DB.D` |
@@ -266,69 +262,40 @@ addF("...arch", "LoadInt64Acquire", atomixLoad64Acquire, sys.AMD64, sys.ARM64)
 
 ### Known Limitation: ARM64 RMW Over-Ordering
 
-Branchless ARM64 LSE RMW intrinsics (`Swap`, `CAS`, `Add`, `And`, `Or`, `Xor`) use the same `Variant` SSA op regardless of the requested ordering. The `Variant` ops lower to AcqRel instructions (`SWPAL`, `LDADDAL`, `CASAL`, etc.). This means:
-
-- `AddInt64Relaxed` on ARM64 emits `LDADDAL` (AcqRel), not `LDADD` (Relaxed)
-- `SwapInt32Release` on ARM64 emits `SWPAL` (AcqRel), not `SWPL` (Release)
-
-This is a correctness-preserving trade-off: AcqRel is strictly stronger than any weaker ordering. The performance cost is bounded by the difference between `LDADD` and `LDADDAL`, which is typically small on modern ARM64 implementations (Graviton3/4, Apple M-series).
-
-Per-ordering instruction selection (e.g., `LDADD` for Relaxed, `LDADDA` for Acquire) would require ordering-specific SSA ops and lowering rules, which is planned for a future iteration.
+For `Swap`, `CAS`, `Add`, `And`, `Or` and `Xor`, every requested ordering selects the same `Variant` SSA operation for that update. For example, `AddInt64Relaxed` uses `LDADDAL` and `SwapInt32Release` uses `SWPAL`. These instructions provide acquire-release ordering. Load and store selection still depends on the requested order.
 
 ### 128-bit CAS Intrinsics
 
-**Status: Planned for compiler intrinsics; implemented through assembly stubs today.** AMD64 uses `LOCK CMPXCHG16B`. ARM64 uses LSE2 pair loads/stores and LSE `CASP` by default. Use `-tags=atomix_llsc` for older arm64 CPUs with LSE. RISC-V and LoongArch use low-word LR/SC or LL/SC emulation rather than true 128-bit atomic instructions.
+Pair comparisons use assembly on the four primary architectures. On amd64 they use `LOCK CMPXCHG16B`. The default arm64 path uses LSE `CASP` and the `atomix_llsc` build uses exclusive pairs. The [platform requirements](README.md#128-bit-operations) cover alignment, memory attributes and targets that need external synchronization.
 
 ### Build and Verify
 
+Select the [Atomix toolchain](README.md#compiler-intrinsics) and run this check from the module root. It isolates the three `Uint64` methods so unrelated instructions cannot satisfy the check.
+
 ```bash
-# Build the modified compiler
-cd src && ./make.bash
-
-# Verify intrinsics are applied (should see instructions, not CALL)
-GOROOT=$(pwd)/.. ./bin/go build -gcflags='-S' code.hybscloud.com/atomix 2>&1 | \
-    grep -E "LDADDAL|SWPAL|CASAL|LDAR|STLR"
-
-# Verify no function calls to internal/arch (intrinsics not applied)
-GOROOT=$(pwd)/.. ./bin/go build -gcflags='-S' code.hybscloud.com/atomix 2>&1 | \
-    grep "CALL.*internal/arch"
+go version
+go tool compile -V=full
+GOOS=linux GOARCH=arm64 go build -gcflags='-S' . 2>&1 | awk '
+/^code.hybscloud.com.* STEXT/ {show = $1 ~ /Uint64\)\.(LoadAcquire|StoreRelease|AddRelaxed)$/}
+show && /STEXT|LDADDAL|\tLDAR|\tSTLR/'
 ```
 
----
+Look for `LDAR` in `LoadAcquire`, `STLR` in `StoreRelease` and `LDADDALD` in `AddRelaxed`. The last mnemonic is the Go assembler spelling for a 64-bit `LDADDAL`. To check an application, inspect the caller too. Inlining and [constant folding](#constant-folding) can change which instructions remain.
 
 ## Troubleshooting
 
-| Problem | Cause | Solution |
-|---------|-------|----------|
-| Intrinsic not applied | Wrong package path | Use `internal/arch`, not public API path |
-| Function name mismatch | Naming convention | Match exact function name in `internal/arch` |
-| Wrong compiler being used | GOROOT not set | Set `GOROOT` to modified compiler path |
-| Sees CALL instructions | Standard compiler used | Rebuild with `make install-compiler` |
-| ARM64 RMW over-ordered | Design choice | Expected; Variant ops always emit AcqRel |
-
-**Common mistakes:**
-
-```go
-// Does not match the intrinsified package path.
-addF("code.hybscloud.com/atomix", "AddInt64Relaxed", ...)
-
-// Uses the internal package where low-level functions are defined.
-addF("code.hybscloud.com/atomix/internal/arch", "AddInt64Relaxed", ...)
-```
-
-```go
-// add does not support architecture filtering.
-add("...", "AddInt64Relaxed", ..., sys.ARM64)
-
-// addF supports architecture-specific intrinsics.
-addF("...", "AddInt64Relaxed", ..., sys.ARM64)
-```
+| Observation | What to check |
+|---|---|
+| An expected instruction is missing | Check `go version`, `go tool compile -V=full` and `go env GOROOT` against the selected compiler release. |
+| A call to `internal/arch` remains | Identify the function and target. Pair operations and assembly-only backends retain calls. Intrinsics require a recognized direct call. |
+| A compiler registration has no effect | Match the exact `internal/arch` function name, package path and target architecture. Callers should keep importing `code.hybscloud.com/atomix`. |
+| A relaxed arm64 update uses an `AL` instruction | Check the [RMW mapping](#known-limitation-arm64-rmw-over-ordering). This is expected for the LSE variants above. |
 
 ---
 
 ## Compiler Optimizations
 
-The Go compiler applies several optimizations to atomix intrinsics:
+The following optimizations apply to the Atomix compiler.
 
 ### Constant Folding
 
@@ -347,14 +314,14 @@ The load preserves the numeric result but can lose the release effect of the upd
 
 ### Relaxed Memory Ordering Optimization
 
-On ARM64, relaxed operations use plain memory instructions:
+On ARM64, relaxed scalar loads and stores use plain memory instructions.
 
 | Operation | Relaxed | Acquire/Release |
 |-----------|---------|-----------------|
-| Load | `MOV` (plain load) | `LDAR` (load-acquire) |
-| Store | `MOV` (plain store) | `STLR` (store-release) |
+| Load | `LDR` (plain load) | `LDAR` (load-acquire) |
+| Store | `STR` (plain store) | `STLR` (store-release) |
 
-**Ordering cost:** `LDAR`/`STLR` enforce ordering constraints that `MOV` does not. The latency difference is microarchitecture-dependent. Use relaxed ordering when no inter-thread visibility guarantees are needed.
+The cost of `LDAR` and `STLR` depends on the processor.
 
 On x86-64 (TSO), both relaxed and release stores use plain `MOV`:
 
@@ -388,101 +355,24 @@ MFENCE; MFENCE → MFENCE          (duplicate elimination)
 
 ### LSE Instruction Selection (ARM64)
 
-For branchless 32/64-bit ARM64 RMW intrinsics, the atomix compiler selects the LSE variant directly. This covers `Swap`, `CAS`, `Add`, `And`, `Or`, and `Xor`. atomix documents ARMv8.4+ as the ARM64 package baseline for those branchless LSE intrinsics, so no runtime LSE detection branch or LL/SC fallback is generated for that path. Load/store intrinsics use direct load/store SSA ops, `CAX` uses the direct compare-and-exchange path, and 128-bit operations remain assembly stubs.
-
-```go
-// From ssagen/intrinsics.go (makeAtomicGuardedIntrinsicARM64common):
-// Always use LSE variant (op1) - atomix uses ARM64 v8.4+
-// as the documented package baseline. No runtime detection needed.
-emit(s, n, args, op1, typ, needReturn)
-```
-
-For LSE-guarded RMW operations, both `sync/atomic` and atomix use the `makeAtomicGuardedIntrinsicARM64` wrapper, but with different behavior. Go's `sync/atomic` uses the standard implementation that generates a runtime `cpu.ARM64.HasLSE` branch with both LSE and LL/SC code paths. The atomix fork modifies this wrapper to always select `op1` (the LSE Variant), eliminating the runtime branch entirely.
-
-| Approach | Runtime Check | Instructions Emitted | Target |
-|----------|---------------|---------------------|--------|
-| sync/atomic LSE-guarded RMW | Yes (`cpu.ARM64.HasLSE`) | Both LSE and LL/SC | All ARMv8 |
-| atomix LSE-guarded RMW | No | LSE only | ARMv8.4+ package baseline |
-
----
+The Atomix compiler selects the LSE variant directly for the six operations [listed above](#known-limitation-arm64-rmw-over-ordering). This path has no runtime LSE check. `CompareExchange` uses the separate `CAX` lowering with exclusive loads and stores. Building with `-tags=atomix_llsc` changes the 128-bit routines only. The scalar LSE requirement still applies.
 
 ## Performance Tips
 
-### 1. Choose Appropriate Memory Ordering
-
-| Use Case | Ordering | ARM64 Cost |
-|----------|----------|------------|
-| Statistics counters | Relaxed | Lowest |
-| Producer-consumer flag | Acquire/Release | Medium |
-| Lock implementation | AcqRel | Highest |
-
-**Rule:** Use the weakest ordering that maintains correctness. On the current ARM64 intrinsics path this mainly affects load/store instruction selection; branchless RMW intrinsics remain AcqRel, while assembly fallbacks can still use per-ordering RMW instructions.
-
-### 2. Prefer Add Over CAS for Counters
+Choose the ordering the caller needs. For a byte count that readers only need after a batch, sum locally and issue one shared update.
 
 ```go
-// Preferred: single instruction (LDADDAL on ARM64, LOCK XADD on x86)
-counter.Add(1)
-
-// CAS loop: multiple instructions, retries under contention
-for {
-    old := counter.Load()
-    if counter.CompareAndSwap(old, old+1) {
-        break
-    }
+var total atomix.Uint64
+var batch uint64
+for _, size := range []uint64{64, 128} {
+	batch += size
 }
+fmt.Println(total.AddRelaxed(batch))
 ```
 
-### 3. Use Relaxed for Thread-Local or Non-Synchronized Access
+This prints `192`. Readers lose the intermediate count of `64`. If each increment matters, [add each size separately](README.md#count-bytes). If readers also need the bytes, [publish the completed payload](README.md#publish-a-message) before they access it.
 
-```go
-// Thread-local counter (no synchronization needed)
-localCount.AddRelaxed(1)
-
-// Periodic flush to shared counter
-sharedCount.AddRelease(localCount.SwapRelaxed(0))
-```
-
-### 4. Batch Operations to Amortize Barrier Cost
-
-```go
-// Repeated barriers
-for i := range items {
-    process(items[i])
-    counter.AddAcqRel(1)  // Barrier per iteration
-}
-
-// Batched relaxed increments plus one barrier
-for i := range items {
-    process(items[i])
-    counter.AddRelaxed(1)
-}
-BarrierAcqRel()  // One barrier at end
-```
-
-### 5. Verify Intrinsics Are Applied
-
-```bash
-# Check for direct instructions (intrinsics working)
-go build -gcflags='-S' . 2>&1 | grep -E 'LDADDAL|SWPAL|LDAR|STLR'
-
-# Check for function calls (intrinsics NOT working)
-go build -gcflags='-S' . 2>&1 | grep 'CALL.*atomix'
-```
-
-If you see `CALL` instructions to atomix functions, intrinsics are not being applied. Possible causes:
-- Wrong Go version (need modified compiler)
-- Indirect function calls (intrinsics only work on direct calls)
-- Generic type instantiation in some cases
-
-### 6. ARM64: Build with GOARM64=v8.4 for Servers
-
-```bash
-# Use the documented atomix ARM64 baseline.
-GOARM64=v8.4 go build -o app .
-```
-
-The Atomix compiler emits LSE instructions directly for 32/64-bit RMW intrinsics. The default 128-bit assembly selects its CASP variant at build time.
+Use `CompareExchange` when the update depends on a condition, such as [reserving a slot only while one is available](README.md#retry-a-reservation). For an unconditional increment, `Add` expresses the update directly and avoids a caller-side retry loop.
 
 ---
 
@@ -514,7 +404,7 @@ The Atomix compiler emits LSE instructions directly for 32/64-bit RMW intrinsics
 ## References
 
 - [Go SSA documentation](https://github.com/golang/go/tree/master/src/cmd/compile/internal/ssa)
-- [Go compiler intrinsics source](https://github.com/golang/go/blob/master/src/cmd/compile/internal/ssagen/intrinsics.go)
+- [Atomix compiler releases](https://github.com/hayabusa-cloud/go/releases)
 - [ARM Architecture Reference Manual](https://developer.arm.com/documentation/ddi0487/latest)
 - [Intel 64 and IA-32 SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 - [RISC-V ISA Specification](https://riscv.org/technical/specifications/)
