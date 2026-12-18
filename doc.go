@@ -2,130 +2,88 @@
 // Use of this source code is governed by a MIT-style
 // license that can be found in the LICENSE file.
 
-// Package atomix provides atomic primitives with explicit memory ordering.
+// Package atomix provides atomic operations with explicit memory ordering.
 //
-// # Architecture
+// Use a relaxed update such as [Uint64.AddRelaxed] when the counter itself
+// is the only information readers need. To publish a message, finish writing
+// it before calling [Bool.StoreRelease]. A reader can use the message after
+// [Bool.LoadAcquire] observes that store. Before reusing the storage, the
+// writer must know that the reader has finished.
 //
-// atomix is a foundation layer with no external dependencies.
-// It provides atomic operations for the I/O stack, used by higher-level
-// modules like uring and sox.
+// Build this package and its callers with the [Atomix Go compiler] for
+// Go 1.27 or later.
 //
-// # Memory Ordering
+// # Memory ordering
 //
-// The package exposes four memory orderings:
+// For integer and boolean values, Load and Store default to [Relaxed].
+// Read-modify-write operations such as Add and Swap default to [AcqRel].
+// A suffix selects the ordering for one operation.
 //
-//   - [Relaxed]: Only atomicity guaranteed; no ordering constraints
-//   - [Acquire]: Subsequent operations cannot reorder before the load
-//   - [Release]: Orders prior accesses before the store (prior writes for default arm64 128-bit stores)
-//   - [AcqRel]: Acquire + Release; for read-modify-write operations
+//   - [Relaxed] makes the access atomic at supported widths.
+//   - [Acquire] orders subsequent accesses after the operation.
+//   - [Release] orders earlier accesses before the operation, subject to
+//     the arm64 pair store restriction below.
+//   - [AcqRel] combines both directions for a read-modify-write operation.
 //
-// Choose the weakest ordering your algorithm requires. [Pointer] always
-// provides sequential consistency for Go references.
+// Publish with an explicit release store. Max and Min can return after a
+// relaxed load when no change is needed. The Atomix compiler can also turn
+// constant updates such as Add(0) into loads.
 //
-// # Two APIs
+// # Values and storage
 //
-// Type-based API for embedding in structs:
+// Use [Bool], [Int32], [Uint32], [Int64], [Uint64] and [Uintptr] for fields.
+// The zero value is ready to use in suitably aligned storage. Never copy an
+// atomic value after first use. Align 32-bit words to 4 bytes and 64-bit
+// words to 8 bytes, even on 32-bit systems. In an array, padded variants
+// such as [Uint64Padded] space values [CacheLineSize] bytes apart.
+// Use [PlaceCacheAlignedUint64] to align the first counter as well.
 //
-//	var counter atomix.Int64
-//	counter.Store(0)
-//	val := counter.Add(1)           // Default RMW ordering (AcqRel)
-//	val = counter.AddRelaxed(1)     // Explicit relaxed ordering
+// For Go references, [Pointer] keeps the target reachable. Every method is
+// sequentially consistent, including methods with a Relaxed suffix. Publish
+// immutable objects or synchronize later changes to their contents.
 //
-// Pointer-based API for raw memory (shared memory, io_uring):
+// Use [MemoryOrder] methods for existing fields in a shared layout. For
+// example, a producer can publish a ring tail with [MemoryOrder.StoreUint32]
+// on Release and a consumer can read it with [MemoryOrder.LoadUint32] on
+// Acquire. Unknown orders fall back to Acquire for loads, Release for stores
+// and AcqRel for updates. Raw pointer slots have additional lifetime and
+// write barrier requirements. See [MemoryOrder].
 //
-//	var flags int32
-//	atomix.Release.StoreInt32(&flags, 1)
-//	val := atomix.Acquire.LoadInt32(&flags)
-//	atomix.Relaxed.CompareAndSwapInt32(&flags, 0, 1)
+// # Results
 //
-// The pointer-based API uses [MemoryOrder] constants as method receivers.
-// Unknown orderings use the fallback orderings Load→Acquire, Store→Release,
-// and RMW→AcqRel.
+// CompareAndSwap reports success. CompareExchange returns the value it
+// observed. If that value differs from the expected one, use it to decide
+// whether to retry and recompute the proposed update.
 //
-// Raw operations on *unsafe.Pointer require the caller to manage pointer
-// lifetimes and ensure updates need no GC write barrier. See [MemoryOrder].
+// Add and Sub on typed values return the new value, as do Inc and Dec on
+// 128-bit values. MemoryOrder additions return the new value for 32-bit,
+// 64-bit and uintptr operands. [MemoryOrder.AddInt128] and
+// [MemoryOrder.AddUint128] return the old pair. Swap, And, Or, Xor, Max and
+// Min return the previous value.
 //
-// # Types
+// # 128-bit operations
 //
-// Core atomic types:
-//   - [Bool]: Atomic boolean (backed by uint32)
-//   - [Int32], [Uint32]: 32-bit integers
-//   - [Int64], [Uint64]: 64-bit integers
-//   - [Uintptr]: Pointer-sized integer
-//   - [Pointer]: Generic atomic pointer
-//   - [Int128], [Uint128]: 128-bit integers (requires 16-byte alignment)
+// [Int128] and [Uint128] take and return the low word first. Use
+// [PlaceAlignedInt128], [PlaceAlignedUint128] or [Allocator] to obtain
+// writable, 16-byte-aligned storage. A standalone declaration does not
+// guarantee 16-byte alignment. For a nonempty buffer and a given offset,
+// [CanPlaceAligned16] reports whether the pair and any padding fit.
 //
-// Cache-line padded variants prevent false sharing:
-//   - [Int32Padded], [Uint32Padded], [Int64Padded], [Uint64Padded]
-//   - [UintptrPadded], [BoolPadded], [Int128Padded], [Uint128Padded]
+// Only amd64 with CMPXCHG16B and arm64 with the features below support
+// atomic access to both words together. On riscv64 and loong64, the
+// low-word LR/SC or LL/SC sequences can tear and all 128-bit swap variants
+// use the relaxed path. Other fallback targets access two words separately.
+// Synchronize concurrent access to the pair externally on these targets.
 //
-// All types are safe for concurrent use. The zero value is valid (0 or nil).
+// # Arm64
 //
-// # Operations
+// The default build requires LSE for CASP and LSE2 for aligned LDP and STP
+// on Normal memory with Inner and Outer Write-Back cacheability, as on the
+// Go heap. A 128-bit release store uses DMB ISHST to publish earlier writes.
+// If a read must precede that store, use an acquire load for that read.
 //
-// Wrapper and pointer-based operations include Load, Store, Swap,
-// CompareAndSwap, CompareExchange, arithmetic, bitwise, min/max, and
-// increment/decrement operations where defined for the value kind.
+// On older arm64 CPUs with LSE, build with -tags=atomix_llsc. Loads and
+// failed compare-exchanges can write the observed pair back.
 //
-// The default minimum orderings are Relaxed for Load and Store and AcqRel
-// for read-modify-write operations. Use LoadAcquire and StoreRelease when
-// an acquire/release synchronization edge is required.
-//
-// Return value semantics:
-//   - Wrapper Add/Sub/Inc/Dec return the NEW value (after the operation)
-//   - Pointer-based 32/64/uintptr Add/Sub return the NEW value
-//   - Pointer-based AddInt128/AddUint128 return the OLD value
-//   - Swap/And/Or/Xor/Max/Min return the OLD value (before the operation)
-//
-// # Platform Support
-//
-// Primary (native atomic instructions):
-//   - amd64: LOCK-prefixed instructions; TSO provides acquire/release
-//   - arm64: LSE for 32/64-bit atomics and CASP, LSE2 for atomic pair loads and stores
-//
-// Secondary (native with limitations):
-//   - riscv64: AMO instructions with .aq/.rl suffixes
-//   - loong64: AM*_DB instructions
-//
-// Fallback: Other architectures use sync/atomic (over-synchronized).
-//
-// # ARM64 128-bit Build Options
-//
-// Default arm64 builds target FEAT_LSE2. Pair loads and stores use LDP/STP
-// on 16-byte-aligned Normal memory with Inner and Outer Write-Back cacheability,
-// as on the Go heap. Compare-and-swap uses LSE CASP with the requested ordering.
-// A 128-bit release store publishes earlier writes with DMB ISHST. To order an
-// earlier read before the store, use an acquire load for that read.
-//
-// On older arm64 CPUs with LSE, build with -tags=atomix_llsc. This backend
-// requires writable storage because loads and failed compare-exchanges can
-// write back the observed pair.
-//
-// # 128-bit Atomics
-//
-// [Int128] and [Uint128] require 16-byte alignment. Use [PlaceAlignedInt128]
-// or [PlaceAlignedUint128] to ensure proper alignment.
-//
-// True 128-bit atomicity is only available on:
-//   - amd64: LOCK CMPXCHG16B
-//   - arm64: LDP/STP and CASP by default, or exclusive pairs with -tags=atomix_llsc
-//
-// riscv64 and loong64 emulate 128-bit operations through low-word LR/SC
-// (riscv64) or LL/SC (loong64) and may exhibit torn reads. Generic fallback
-// 128-bit operations are not concurrency-safe without external synchronization.
-// On riscv64 and loong64, 128-bit SwapAcquire/SwapRelease/SwapAcqRel
-// alias the relaxed low-word swap path; use separate 32/64-bit
-// synchronization or external synchronization when acquire/release
-// publication is required.
-//
-// The wrapper 128-bit Add/Sub/Inc/Dec APIs return the new value.
-// The pointer-based [MemoryOrder.AddInt128] and [MemoryOrder.AddUint128]
-// APIs return the old value.
-//
-// # Placement Helpers
-//
-// For embedding atomics in shared memory or custom allocators:
-//   - [CanPlaceAligned4], [CanPlaceAligned8], [CanPlaceAligned16]
-//   - [PlaceAlignedInt32], [PlaceAlignedInt64], [PlaceAlignedUint128], etc.
-//   - [Allocator]: Sequential allocator for building atomic structures
+// [Atomix Go compiler]: https://github.com/hayabusa-cloud/go/releases
 package atomix

@@ -1,349 +1,211 @@
 # atomix
 
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/atomix.svg)](https://pkg.go.dev/code.hybscloud.com/atomix)
-[![Go Report Card](https://goreportcard.com/badge/github.com/hayabusa-cloud/atomix)](https://goreportcard.com/report/github.com/hayabusa-cloud/atomix)
+[![CI](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml/badge.svg)](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/atomix/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/atomix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Langues:** [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md) | Français
+Opérations atomiques avec ordre mémoire explicite en Go.
 
-Opérations atomiques avec ordonnancement mémoire explicite pour Go.
+[English](./README.md) | [简体中文](./README.zh-CN.md) | [Español](./README.es.md) | [日本語](./README.ja.md) | **Français**
 
 ## Présentation
 
-Le package `sync/atomic` de Go fournit des opérations atomiques avec cohérence séquentielle. Cette bibliothèque expose les ordonnancements du modèle mémoire C++11/C11 (Relaxed, Acquire, Release, AcqRel) via des implémentations spécifiques à l'architecture.
+Avec `atomix`, vous choisissez l’ordre mémoire de chaque opération atomique. Ce choix dépend des données que le lecteur doit pouvoir consulter lorsqu’il constate une mise à jour.
 
-```go
-import "code.hybscloud.com/atomix"
-
-var counter atomix.Int64
-
-// API basée sur méthodes avec suffixe d'ordonnancement
-counter.AddRelaxed(1)    // Relaxed : aucune synchronisation
-counter.Add(1)           // AcqRel : ordonnancement RMW par défaut
-
-// API basée sur pointeurs pour mémoire brute
-var flags int32
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-```
+Pour [compter les octets](#compter-les-octets), `AddRelaxed` suffit si seul le total vous intéresse. Lorsque vous [publiez un message](#publier-un-message), le lecteur doit pouvoir en lire le contenu dès qu’il voit l’indicateur de disponibilité passer à vrai. Utilisez `StoreRelease` pour activer cet indicateur et `LoadAcquire` pour le consulter.
 
 ## Installation
+
+Compilez `atomix` et les programmes qui l’utilisent avec le [compilateur Go d’Atomix](https://github.com/hayabusa-cloud/go/releases) basé sur Go 1.27 ou une version ultérieure. Après avoir [configuré le compilateur](#fonctions-intrinsèques-du-compilateur), ajoutez `atomix` à votre projet.
 
 ```bash
 go get code.hybscloud.com/atomix
 ```
 
-**Prérequis :** Go 1.27+
+## Utilisation
 
-## Ordonnancement Mémoire
+### Compter les octets
 
-La bibliothèque implémente quatre ordonnancements du modèle mémoire C++11 :
-
-| Ordonnancement | Sémantique |
-|----------------|------------|
-| **Relaxed** | Atomicité uniquement. Aucune contrainte de synchronisation ou d'ordre. |
-| **Acquire** | Les lectures et écritures ultérieures ne peuvent pas être réordonnées avant ce load. S'utilise en paire avec les stores Release. |
-| **Release** | Publie les écritures précédentes pour un lecteur utilisant Acquire. Ordonne aussi les lectures précédentes, sauf pour les écritures de 128 bits de l’implémentation arm64 par défaut. |
-| **AcqRel** | Combine les sémantiques Acquire et Release. Pour les opérations lecture-modification-écriture. |
-
-### Sélection de l'Ordonnancement
-
-Les méthodes sans suffixe garantissent au minimum les ordres mémoire suivants.
-- Opérations Load : Relaxed
-- Opérations Store : Relaxed
-- Opérations lecture-modification-écriture : AcqRel
-
-Utilisez `StoreRelease` et `LoadAcquire` pour publier des données entre goroutines. Sur arm64, `Uint64.LoadRelaxed` utilise `LDR` et `Uint64.LoadAcquire` utilise `LDAR`.
-
-### Matrice de Sélection d'Ordonnancement
-
-| Cas d'Usage | Ordonnancement | Raison |
-|-------------|----------------|--------|
-| Compteurs de statistiques | Relaxed | Pas de synchronisation nécessaire ; cohérence éventuelle acceptable |
-| Comptage de références | AcqRel | Assure la visibilité de l'état de l'objet avant désallocation |
-| Flags producteur-consommateur | Release/Acquire | Le producteur libère les données, le consommateur acquiert |
-| Acquisition de spinlock | Acquire | Les lectures de section critique doivent voir les écritures précédentes |
-| Libération de spinlock | Release | Les écritures de section critique doivent se terminer avant le déverrouillage |
-| Verrous de séquence | AcqRel | Les deux directions nécessitent un ordonnancement |
-
-## Types
-
-### Types Valeur
-
-| Type | Taille | Description |
-|------|--------|-------------|
-| `Bool` | 4 octets | Booléen atomique (soutenu par uint32) |
-| `Int32`, `Uint32` | 4 octets | Entiers 32 bits |
-| `Int64`, `Uint64` | 8 octets | Entiers 64 bits |
-| `Uintptr` | 8 octets | Entier taille pointeur |
-| `Pointer[T]` | 8 octets | Pointeur atomique générique |
-| `Int128`, `Uint128` | 16 octets | Entiers 128 bits (requiert alignement 16 octets) |
-
-Utilisez `Pointer[T]` pour les références Go. Il garde l’objet en vie et garantit la cohérence séquentielle même avec le suffixe `Relaxed`.
-
-### Types avec Padding
-
-Les variantes avec padding (`Int64Padded`, `Uint64Padded`, etc.) occupent une ligne de cache complète (64 octets) pour éviter le faux partage lorsque plusieurs variables atomiques sont accédées par différents cœurs CPU.
+Chaque appel à `AddRelaxed` renvoie le total cumulé. En ajoutant 64 octets, puis 128 de plus, on obtient successivement `64` et `192`.
 
 ```go
-// Sans padding : les variables peuvent partager une ligne de cache, causant de la contention
-var a, b atomix.Int64  // Peuvent être adjacentes en mémoire
-
-// Avec padding : chaque variable occupe sa propre ligne de cache
-var a, b atomix.Int64Padded  // Séparation de 64 octets garantie
+var bytes atomix.Uint64
+fmt.Println(bytes.AddRelaxed(64))
+fmt.Println(bytes.AddRelaxed(128))
 ```
+
+### Publier un message
+
+Le producteur écrit `"ping"` avant d’activer l’indicateur de disponibilité. Les deux appels à `tryRead`, avant et après `StoreRelease`, montrent à partir de quel moment le lecteur peut accéder au message.
+
+```go
+var message string
+var ready atomix.Bool
+tryRead := func() (string, bool) {
+	if !ready.LoadAcquire() {
+		return "", false
+	}
+	return message, true
+}
+
+message = "ping"
+_, ok := tryRead()
+fmt.Println(ok)
+
+ready.StoreRelease(true)
+fmt.Println(tryRead())
+```
+
+Le premier appel renvoie `false` sans lire `message`. Au deuxième appel, `LoadAcquire` observe la valeur `true` écrite par `StoreRelease`. Le lecteur peut alors lire `message` en toute sécurité et le programme affiche `ping true`.
+
+Cet indicateur suffit pour transmettre un seul message. Avant de [réutiliser la même zone mémoire](agents/publication.md), le producteur doit aussi s’assurer que le lecteur a terminé.
+
+Exécutez les [six exemples](example_test.go) depuis la racine du module `atomix`.
+
+```bash
+go test -timeout=120s -run '^Example' -v .
+```
+
+## Ordre mémoire
+
+La bibliothèque standard de Go garantit la cohérence séquentielle de toutes les opérations de [`sync/atomic`](https://go.dev/ref/mem#atomic). Dans `atomix`, le suffixe d’une méthode permet de préciser l’ordre d’une opération, comme dans `LoadAcquire` et `StoreRelease`.
+
+Pour les entiers et les booléens, `Load` et `Store` utilisent `Relaxed` par défaut. Les opérations de lecture-modification-écriture telles que `Add` et `Swap` utilisent `AcqRel` par défaut.
+
+| Ordre | Garantie |
+|---|---|
+| `Relaxed` | L’accès est atomique pour les tailles prises en charge et n’impose aucun ordre aux autres accès mémoire. |
+| `Acquire` | Empêche les accès suivants de passer avant cette opération. |
+| `Release` | Empêche les accès précédents de passer après cette opération, sous réserve de la [restriction sur l’écriture de paires en arm64](#opérations-sur-128-bits). |
+| `AcqRel` | Les deux garanties s’appliquent à une opération de lecture-modification-écriture. |
+
+Pour publier des données, utilisez `StoreRelease`. Une mise à jour qui laisse la valeur inchangée peut se limiter à une lecture. Par exemple, `Max` et `Min` peuvent se terminer après une lecture en ordre relâché. Le compilateur peut aussi [réduire les opérations sur des constantes](intrinsics.md#constant-folding) comme `Add(0)` à de simples lectures.
 
 ## Opérations
 
-| Opération | Retourne | Description |
-|-----------|----------|-------------|
-| `Load` | valeur | Lecture atomique |
-| `Store` | — | Écriture atomique |
-| `Swap` | ancienne valeur | Échange atomique |
-| `CompareAndSwap` | bool | Retourne true si l'échange a eu lieu |
-| `CompareExchange` | ancienne valeur | Retourne la valeur précédente quel que soit le résultat |
-| `Add`, `Sub` | nouvelle valeur | Arithmétique atomique |
-| `Inc`, `Dec` | nouvelle valeur | Incrément/décrément atomique de 1 |
-| `And`, `Or`, `Xor` | ancienne valeur | Opérations bit à bit atomiques |
-| `Max`, `Min` | ancienne valeur | Maximum/minimum atomique |
+Utilisez `CompareAndSwap` si vous avez seulement besoin de savoir si l’échange a réussi. En cas d’échec, `CompareExchange` vous permet de réutiliser la valeur observée à la tentative suivante.
 
-**Sémantique des valeurs de retour :** Add/Sub/Inc/Dec sur les types wrapper et Add/Sub de l'API pointeurs pour 32/64/uintptr retournent la **nouvelle** valeur. `MemoryOrder.AddInt128` et `MemoryOrder.AddUint128` dans l'API pointeurs retournent l'**ancienne** valeur. Swap/And/Or/Xor/Max/Min retournent l'**ancienne** valeur.
+| Opération | Résultat |
+|---|---|
+| `CompareAndSwap` | Indique si l’échange a réussi |
+| `CompareExchange` | Valeur observée, que l’échange ait réussi ou échoué |
+| `Swap`, `And`, `Or`, `Xor`, `Max`, `Min` | Valeur précédente |
+| `Add` et `Sub` des types atomiques, ainsi que `Inc` et `Dec` sur 128 bits | Nouvelle valeur |
+| Additions de `MemoryOrder` sur des champs de 32 ou 64 bits ou de type `uintptr` | Nouvelle valeur |
+| `MemoryOrder.AddInt128` et `MemoryOrder.AddUint128` | Paire précédente |
 
-### CompareAndSwap vs CompareExchange
+### Réessayer une réservation
+
+La première lecture indique que deux emplacements sont libres. L’appel à `CompareAndSwap` simule la réservation d’un emplacement par une autre goroutine avant l’entrée dans la boucle. L’échange réussit et le programme affiche `true`.
 
 ```go
-// CompareAndSwap : retourne succès/échec
-if v.CompareAndSwap(old, new) {
-    // Succès
+var free atomix.Uint32
+free.Store(2)
+want := free.Load()
+fmt.Println(free.CompareAndSwap(2, 1))
+
+for want != 0 {
+	seen := free.CompareExchange(want, want-1)
+	if seen == want {
+		fmt.Println("remaining", want-1)
+		break
+	}
+	fmt.Println("retry", seen)
+	want = seen
 }
-
-// CompareExchange : retourne la valeur précédente (permet des boucles CAS sans Load séparé)
-for {
-    old := v.Load()
-    new := transform(old)
-    if v.CompareExchange(old, new) == old {
-        break  // Succès
-    }
-}
 ```
 
-## API Pointeurs
+Le premier appel à `CompareExchange` attend `2` et observe `1`. La boucle affiche `retry 1` et réutilise la valeur observée pour réserver le dernier emplacement sans relire le compteur. Elle affiche alors `remaining 0`. Si elle observe zéro, elle s’arrête avant la soustraction.
 
-Pour l'interopération avec des régions mappées en mémoire, mémoire partagée, ou anneaux io_uring :
+## Types
+
+Pour les champs individuels, utilisez `Bool`, `Int32`, `Uint32`, `Int64`, `Uint64` ou `Uintptr`. La valeur zéro est prête à l’emploi si l’alignement est correct. Alignez les mots de 32 bits sur 4 octets et ceux de 64 bits sur 8 octets, même sur un système 32 bits. Ne copiez jamais une valeur atomique après sa première utilisation.
+
+Lorsque plusieurs cœurs mettent à jour des compteurs voisins, un espacement suffisant peut limiter le faux partage de lignes de cache. Dans un tableau de `Uint64Padded`, les compteurs sont espacés de `CacheLineSize` octets (64 octets). Pour aligner également le premier compteur sur cette limite, utilisez `PlaceCacheAlignedUint64`.
+
+### Références Go
+
+Pour partager une configuration entre plusieurs goroutines, publiez un pointeur vers un instantané immuable. `Pointer[T]` s’appuie sur `sync/atomic.Pointer[T]` et maintient l’objet accessible. Toutes ses méthodes garantissent la cohérence séquentielle, y compris celles qui portent le suffixe `Relaxed`.
 
 ```go
-var flags int32
+type Config struct{ Limit int }
+var current atomix.Pointer[Config]
+current.Store(&Config{Limit: 8})
+snapshot := current.Load()
 
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
+current.Store(&Config{Limit: 16})
+fmt.Println(snapshot.Limit, current.Load().Limit)
 ```
 
-L'API pointeurs opère sur des `*int32`, `*int64`, etc., bruts plutôt que des types wrapper. Utile quand les variables atomiques ne peuvent pas utiliser de types wrapper (ex., champs dans des structures partagées avec le noyau).
+Le remplacement de la configuration laisse intact l’instantané du lecteur. Sa limite reste à `8`, tandis qu’une nouvelle lecture donne `16`. Si vous devez modifier un objet publié, synchronisez séparément les accès à ses champs.
 
-Les méthodes de `MemoryOrder` sur `*unsafe.Pointer` peuvent omettre la barrière d’écriture du ramasse-miettes. Gardez l’objet en vie à une adresse stable par un autre moyen tant que son pointeur est stocké et jusqu’à ce que tous les lecteurs aient fini de l’utiliser. Toute mise à jour, y compris la remise à `nil`, doit être sûre sans cette barrière.
+## API par pointeurs
 
-## Opérations 128 bits
-
-Les opérations atomiques 128 bits requièrent un alignement de 16 octets. Utiliser les helpers de placement pour la mémoire partagée :
+Dans un tampon circulaire partagé, l’indice de fin peut déjà être défini comme un `uint32`. Les méthodes de `MemoryOrder` permettent d’agir directement sur ce champ. Ici, le producteur avance l’indice après avoir rempli le premier emplacement.
 
 ```go
-buf := make([]byte, 32)
-_, ptr := atomix.PlaceAlignedUint128(buf, 0)
-ptr.Store(lo, hi)
+var slots [2]uint32
+var tail uint32
+slots[0] = 42
+atomix.Release.StoreUint32(&tail, 1)
 
-var v atomix.Uint128  // S'assurer que cette variable est placée à une adresse alignée sur 16 octets
-v.Store(lo, hi)
+n := atomix.Acquire.LoadUint32(&tail)
+fmt.Println(slots[:n])
 ```
 
-| Architecture | Implémentation 128 bits |
-|--------------|-------------------------|
-| amd64 | `LOCK CMPXCHG16B` |
-| arm64 | `LDP`/`STP` et `CASP` |
-| riscv64, loong64 | LR/SC sur les 64 bits bas pour riscv64 ou LL/SC pour loong64 ; pas de vraie atomicité 128 bits |
+L’indice vaut `1`. Le lecteur ne lit donc que le premier emplacement et affiche `[42]`. Le deuxième emplacement n’a pas encore été publié.
 
-Sur riscv64 et loong64, `SwapAcquire`, `SwapRelease` et `SwapAcqRel` pour les valeurs 128 bits suivent la même voie relaxed de swap du mot bas ; utilisez une primitive de synchronisation 32/64 bits séparée ou une synchronisation externe lorsqu'une publication acquire/release est requise.
+Les opérations directes sur `*unsafe.Pointer` demandent une attention particulière, car elles peuvent contourner l’analyse d’échappement et les barrières d’écriture du ramasse-miettes. Maintenez l’objet en vie à une adresse stable indépendamment de l’emplacement du pointeur, jusqu’à ce que le pointeur ait été retiré et que tous les lecteurs aient fini d’utiliser l’objet. Chaque mise à jour, y compris l’effacement du pointeur, doit être sûre sans barrière d’écriture.
 
-**Note :** Les atomiques 128 bits sont principalement utiles pour les patterns de CAS double mot (ex., structures de données lock-free avec compteurs de version).
+## Opérations sur 128 bits
 
-## Implémentation par Architecture
+`Uint128` et `Int128` reçoivent et renvoient deux mots de 64 bits, en commençant par le mot de poids faible. Les deux types exigent une zone accessible en écriture et alignée sur 16 octets. Comme Go ne garantit pas cet alignement pour une variable déclarée seule, l’exemple utilise `PlaceAlignedUint128`. Un tampon de 31 octets suffit pour les deux mots et jusqu’à 15 octets de remplissage.
 
-### x86-64 (TSO)
+```go
+buf := make([]byte, 31)
+_, v := atomix.PlaceAlignedUint128(buf, 0)
+v.Store(^uint64(0), 0)
 
-x86-64 fournit Total Store Ordering (TSO), un modèle mémoire fort où :
-- Toutes les charges ont une sémantique acquire implicite
-- Tous les stores ont une sémantique release implicite
-- L'ordonnancement store-load requiert une barrière explicite (MFENCE) ou instruction verrouillée
+fmt.Println(v.Add(1, 0))
+fmt.Println(atomix.Relaxed.AddUint128(v, 1, 0))
+fmt.Println(v.Load())
+```
 
-Par conséquent, toutes les variantes d'ordonnancement compilent vers un code machine identique sur x86-64. Le rôle principal de l'ordonnancement explicite sur x86-64 est la documentation et la portabilité.
+Les deux additions affichent `0 1` pour des raisons différentes. `v.Add` produit une retenue dans le mot de poids fort et renvoie la paire mise à jour. `AddUint128` renvoie la paire telle qu’elle était avant la seconde addition. La lecture finale avec `Load` confirme le résultat `1 1`.
 
-| Opération | Instruction | Notes |
-|-----------|-------------|-------|
-| Load | `MOV` | Accès mémoire simple |
-| Store | `MOV` | Accès mémoire simple |
-| Add | `LOCK XADD` | L'instruction retourne l'opérande précédent ; les API Add qui promettent la nouvelle valeur la calculent après l'instruction |
-| Swap | `XCHG` | LOCK implicite |
-| CAS | `LOCK CMPXCHG` | |
-| And/Or/Xor | boucle `LOCK CMPXCHG` | Retourne l'ancienne valeur via boucle CAS |
-| CAS128 | `LOCK CMPXCHG16B` | |
+L’architecture cible détermine si une lecture concurrente des deux mots est atomique.
 
-Load et Store sont implémentés en Go pur pour l'inlining du compilateur.
+| Cible | Accès concurrent aux deux mots |
+|---|---|
+| amd64 | Accès atomique avec `CMPXCHG16B`. |
+| arm64 | Par défaut, `CASP` exige LSE et les opérations alignées `LDP`/`STP` exigent LSE2 sur une mémoire de type Normal dont les attributs Inner et Outer sont tous deux Write-Back, comme le tas Go. |
+| arm64 avec `-tags=atomix_llsc` | LSE est requis. Les lectures et les comparaisons qui échouent peuvent réécrire la paire observée. |
+| riscv64, loong64 | LR/SC ou LL/SC sur le mot de poids faible peut laisser apparaître deux mots issus de mises à jour différentes. Tous les échanges de paires utilisent l’ordre relâché. Synchronisez les accès à la paire au niveau de l’appelant. |
+| Autres cibles | L’implémentation de repli utilise `sync/atomic` pour les scalaires et accède aux deux mots de la paire séparément. Synchronisez les accès à la paire au niveau de l’appelant. |
 
-### ARM64 (Faiblement Ordonné)
+Sur arm64, la compilation par défaut utilise `DMB ISHST` pour publier les écritures antérieures lors d’une écriture de 128 bits avec libération. Si une lecture doit précéder cette écriture, utilisez `Acquire` pour cette lecture.
 
-arm64 utilise les instructions LSE pour les opérations atomiques de 32 et 64 bits. Le suffixe indique l’ordre mémoire.
+## Fonctions intrinsèques du compilateur
 
-**Signification des suffixes :** Sans suffixe = Relaxed, `A` = Acquire, `L` = Release, `AL` = Acquire-Release
-
-| Opération | Relaxed | Acquire | Release | AcqRel |
-|-----------|---------|---------|---------|--------|
-| Load | `LDR` | `LDAR` | — | — |
-| Store | `STR` | — | `STLR` | — |
-| Add | `LDADD` | `LDADDA` | `LDADDL` | `LDADDAL` |
-| CAS | `CAS` | `CASA` | `CASL` | `CASAL` |
-| Swap | `SWP` | `SWPA` | `SWPL` | `SWPAL` |
-| And | `LDCLR`† | `LDCLRA` | `LDCLRL` | `LDCLRAL` |
-| Or | `LDSET` | `LDSETA` | `LDSETL` | `LDSETAL` |
-| Xor | `LDEOR` | `LDEORA` | `LDEORL` | `LDEORAL` |
-
-† `LDCLR` efface les bits (AND avec complément). Pour implémenter `And(mask)`, passer `~mask`.
-
-Les load/store relâchés sont implémentés en Go pur pour l'inlining. Les autres ordonnancements utilisent de l'assembleur avec les instructions LSE.
-
-#### Opérations 128 bits
-
-| Tag de Build | Instructions | Matériel Cible |
-|--------------|--------------|----------------|
-| (par défaut) | `LDP`/`STP`, `CASP` | ARMv8.4+ avec LSE2 |
-| `-tags=atomix_llsc` | `LDXP`/`STXP` | Anciens processeurs arm64 avec LSE |
-
-Par défaut, les lectures et écritures de paires alignées requièrent de la mémoire Normal avec une politique Write-Back aux niveaux interne et externe, comme le tas de Go. Une écriture release de 128 bits publie les écritures précédentes avec `DMB ISHST`. Pour ordonner une lecture avant cette écriture, effectuer cette lecture avec acquire. Le chemin LL/SC exige une mémoire accessible en écriture même pour une lecture ou un échec de compare-exchange.
-
-### RISC-V 64 bits
-
-RISC-V RVWMO (Ordonnancement Mémoire Faible) utilise des instructions fence explicites :
-
-| Opération | Implémentation |
-|-----------|----------------|
-| Load Relaxed | `LD` |
-| Load Acquire | `LD` + `FENCE R,RW` |
-| Store Relaxed | `SD` |
-| Store Release | `FENCE RW,W` + `SD` |
-| RMW | Instructions `AMO` avec modificateurs `.aq`/`.rl` |
-
-Les opérations 128 bits utilisent une émulation LR/SC sur les 64 bits bas et peuvent présenter des lectures déchirées.
-
-### LoongArch 64 bits
-
-LoongArch utilise des instructions DBAR (barrière de données) :
-
-| Opération | Implémentation |
-|-----------|----------------|
-| Load Relaxed | `LD.D` |
-| Load Acquire | `LD.D` + `DBAR` |
-| Store Relaxed | `ST.D` |
-| Store Release | `DBAR` + `ST.D` |
-| RMW | Instructions `AM*_DB` |
-
-Les opérations 128 bits utilisent une émulation LL/SC sur les 64 bits bas et peuvent présenter des lectures déchirées.
-
-### Fallback
-
-Les architectures non supportées utilisent `sync/atomic`, qui fournit la cohérence séquentielle. Les opérations 128 bits sur les architectures fallback **ne sont pas atomiques** (deux opérations 64 bits séparées).
-
-## Fondement de la Conception
-
-### Ordonnancement Mémoire Explicite
-
-1. **Sélection d'instructions sur architectures faibles** : ARM64/RISC-V sélectionnent des instructions différentes selon les exigences d'ordonnancement
-2. **Documentation** : Le suffixe d'ordonnancement documente l'intention de synchronisation
-3. **Portabilité** : Le code spécifie explicitement les exigences plutôt que de dépendre de garanties spécifiques à l'architecture
-4. **Correction** : Rend les décisions d'ordonnancement mémoire explicites et vérifiables
-
-### Comparaison avec sync/atomic
-
-sync/atomic fournit un ordonnancement séquentiellement cohérent unique pour toutes les opérations :
-- Contrat d'ordonnancement unique entre opérations
-- Comportement portable entre architectures Go
-- Aucune sélection d'ordonnancement par opération
-
-atomix cible :
-- Structures de données lock-free
-- Interopération avec le noyau ou interfaces matérielles (io_uring, mémoire partagée)
-- Ports C/C++ qui portent déjà un ordonnancement mémoire explicite
-- Chemins ARM64/RISC-V où l'ordonnancement explicite contrôle la sélection d'instructions
-
-## Support des Plateformes
-
-| Plateforme | Implémentation |
-|------------|----------------|
-| linux/amd64 | Assembleur natif |
-| linux/arm64 | ARMv8.4+ avec LSE2 par défaut |
-| linux/riscv64 | Assembleur natif (128 bits émulé) |
-| linux/loong64 | Assembleur natif (128 bits émulé) |
-| darwin/amd64, darwin/arm64 | Assembleur natif |
-| freebsd/amd64, freebsd/arm64 | Assembleur natif |
-| Autres | Repli sur sync/atomic |
-
-## Intrinsèques du Compilateur
-
-atomix fournit un compilateur Go personnalisé qui émet des instructions atomiques en ligne au lieu d'appels de fonction. Cela transforme les appels de fonction en instructions CPU uniques, éliminant le surcoût d'appel.
-
-### Flux du Compilateur
+Sous Linux ou WSL2, le programme d’installation utilise Go 1.27 ou une version ultérieure pour compiler la dernière version du compilateur d’Atomix. Une fois `curl`, `tar` et `shasum` installés, exécutez ces commandes à la racine du dépôt.
 
 ```bash
-# Installer le dernier compilateur Atomix, ou exporter COMPILER_TAG pour choisir une version
 make install-compiler
-
-# Compiler avec intrinsèques
-make build
-
-# Tester avec les intrinsèques (délai de 120s)
-make test
-
-# Exécuter les benchmarks avec un délai plus long
-make bench
-
-# Vérifier que les intrinsèques sont appliqués
-make verify
+export GOROOT="$HOME/sdk/go-atomix"
+export PATH="$GOROOT/bin:$PATH"
+export GOTOOLCHAIN=local
+go version
 ```
 
-### Ce Que Fait le Compilateur
+Pour installer une version précise, exportez `COMPILER_TAG` avant d’exécuter `make install-compiler`, puis affectez `"$HOME/sdk/$COMPILER_TAG"` à `GOROOT`.
 
-Le compilateur personnalisé ajoute des opérations SSA pour les intrinsèques atomix :
+Une fois le compilateur installé, `make build` exécute `go vet` et compile le paquet. Utilisez `make test` pour lancer les tests avec l’option `-race`, `make verify` pour examiner le code assembleur généré et `make bench` pour lancer les tests de performance.
 
-| Opération | x86-64 | ARM64 |
-|-----------|--------|-------|
-| Load (Relaxed) | `MOV` | `LDR` |
-| Load (Acquire) | `MOV` | `LDAR` |
-| Store (Relaxed) | `MOV` | `STR` |
-| Store (Release) | `MOV` | `STLR` |
-| Add (AcqRel) | `LOCK XADD` | `LDADDAL` |
-| CAS | `LOCK CMPXCHG` | `CASAL` |
-
-**Optimisation x86-64 TSO :** Les stores Release utilisent un `MOV` simple au lieu de `XCHG`, exploitant le Total Store Ordering de x86-64 qui fournit une sémantique release implicite pour tous les stores.
-
-### Configuration Manuelle du Compilateur
-
-Pour une compilation manuelle, donnez à `COMPILER_TAG` la valeur du tag d’une version du compilateur Atomix basée sur Go 1.27 ou ultérieur. [Versions du compilateur](https://github.com/hayabusa-cloud/go/releases)
-
-```bash
-# Cloner le compilateur avec intrinsèques
-sdk="$HOME/sdk/$COMPILER_TAG"
-git clone --branch "$COMPILER_TAG" --depth 1 https://github.com/hayabusa-cloud/go.git "$sdk"
-
-# Compiler le compilateur
-(cd "$sdk/src" && ./make.bash)
-
-# Utiliser pour atomix
-GOTOOLCHAIN=local GOROOT="$sdk" "$sdk/bin/go" build ./...
-```
-
-Voir [intrinsics.md](./intrinsics.md) pour la documentation détaillée de l'implémentation.
+Sur amd64 et arm64 (Linux, macOS et FreeBSD), le compilateur insère directement les instructions pour les opérations prises en charge sur 32 bits, 64 bits et les mots de la taille d’un pointeur. Sous Linux, riscv64 et loong64 utilisent des routines en assembleur. Consultez la [table des instructions](intrinsics.md#instruction-mapping) pour voir comment chaque ordre est mis en œuvre.
 
 ## Licence
 
-MIT — voir [LICENSE](./LICENSE).
+[MIT](LICENSE).
 
-©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com/)
+©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)

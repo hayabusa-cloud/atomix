@@ -25,12 +25,12 @@ memory orderings: Relaxed, Acquire, Release, and AcqRel.
 
 ## Architecture
 
-The package uses assembly:
+Check the [Atomix compiler output](../../intrinsics.md#build-and-verify) as well as the assembly routines.
 
 | Architecture | Implementation |
 |--------------|----------------|
-| amd64 | LOCK-prefixed instructions (XADD, CMPXCHG, XCHG) |
-| arm64 | LSE atomics with ordering suffixes (LDADDA/L/AL, CASA/L/AL, SWPA/L/AL) |
+| amd64 | LOCK XADD, LOCK CMPXCHG and implicitly locked memory XCHG |
+| arm64 | Ordering-specific scalar loads and stores, LSE updates and exclusive pairs where selected |
 | riscv64 | AMO instructions with .aq/.rl suffixes + FENCE |
 | loong64 | AM*_DB instructions + DBAR barriers |
 
@@ -38,7 +38,8 @@ The package uses assembly:
 
 ### Memory Ordering Suffixes
 
-All operations have ordering variants:
+For integer and boolean fields, check the ordering the method promises. `Pointer[T]` uses `sync/atomic.Pointer[T]` and remains sequentially consistent even with a `Relaxed` suffix.
+
 - Default (no suffix): Load=Relaxed, Store=Relaxed, RMW=AcqRel
 - `Relaxed`: Only atomicity, no ordering
 - `Acquire`: Load-acquire semantics
@@ -47,17 +48,19 @@ All operations have ordering variants:
 
 ### Return Value Semantics
 
-Use the current GoDocs as the authoritative return-value contract. The common bottom line is:
+Check [return values](../../README.md#operations) against the method documentation.
+
 ```go
 newVal := counter.Add(1)   // Wrapper Add/Sub/Inc/Dec return NEW value
 oldVal := counter.Swap(5)  // Swap/And/Or/Xor/Max/Min return OLD value
 ```
 
-Pointer-based 32/64/uintptr Add/Sub return the new value. Pointer-based MemoryOrder.AddInt128 and MemoryOrder.AddUint128 return the old value by accepted contract.
+`MemoryOrder` additions return the new value for 32-bit, 64-bit and `uintptr` fields. `MemoryOrder.AddInt128` and `MemoryOrder.AddUint128` return the old pair.
 
 ### 128-bit Atomics
 
-Int128/Uint128 require 16-byte alignment. True 128-bit atomicity on:
+Check the [storage and platform requirements](../../README.md#128-bit-operations). `Int128` and `Uint128` require writable, 16-byte-aligned storage. The following targets support atomic access to both words.
+
 - amd64: LOCK CMPXCHG16B
 - arm64: aligned LSE2 pair loads/stores and LSE CASP by default, or exclusive pairs with `-tags=atomix_llsc`
 
@@ -79,8 +82,8 @@ docs. They describe common contracts; they are not standalone findings.
 
 Verify the touched implementation before reporting an ordering issue.
 
-1. TSO (x86-64): All orderings collapse to same instructions
-2. ARM64: LSE instruction suffixes provide ordering (A=Acquire, L=Release, AL=AcqRel)
+1. On x86-64, relaxed and acquire scalar loads can both use `MOV`, as can relaxed and release stores.
+2. On arm64, check the selected [LSE variant](../../intrinsics.md#known-limitation-arm64-rmw-over-ordering) before inferring an instruction from the method suffix.
 3. RISC-V: FENCE instructions for load/store; AMO instructions have .aq/.rl modifiers
 4. LoongArch: DBAR for load/store; AM*_DB instructions for RMW
 
@@ -95,7 +98,7 @@ Verify the touched implementation before reporting an ordering issue.
 
 Treat these as verification questions, not automatic findings.
 
-1. **Wrong return value assumption**: Most wrapper Add/Sub and pointer-based 32/64/uintptr Add/Sub operations return the new value; pointer-based 128-bit Add returns the old value
+1. **Return value**. Check which pair the caller expects in the [addition example](../../example_test.go).
 2. **128-bit alignment**: Prefer PlaceAligned* helpers for alignment-sensitive examples; unaligned 128-bit access can SIGBUS
 3. **Race detector**: Do not report race output as a product race solely from `-race`; first verify whether the atomic path bypasses Go's race-detector model and whether the non-race contract fails
 4. Default arm64 builds require LSE2 for 128-bit pair loads and stores. Older arm64 targets built with `-tags=atomix_llsc` still require LSE for 32/64-bit atomics.
@@ -112,8 +115,8 @@ atomix/
 ├── uint32.go        # Uint32 type
 ├── uint64.go        # Uint64 type
 ├── uintptr.go       # Uintptr type
-├── int128.go        # Int128 type (16-byte aligned)
-├── uint128.go       # Uint128 type (16-byte aligned)
+├── int128.go        # Int128 type (requires 16-byte alignment)
+├── uint128.go       # Uint128 type (requires 16-byte alignment)
 ├── pointer.go       # Pointer[T] generic type
 ├── align.go         # Placement helpers
 ├── alloc.go         # Allocator for building structures

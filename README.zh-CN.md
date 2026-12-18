@@ -1,349 +1,211 @@
 # atomix
 
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/atomix.svg)](https://pkg.go.dev/code.hybscloud.com/atomix)
-[![Go Report Card](https://goreportcard.com/badge/github.com/hayabusa-cloud/atomix)](https://goreportcard.com/report/github.com/hayabusa-cloud/atomix)
+[![CI](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml/badge.svg)](https://github.com/hayabusa-cloud/atomix/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/atomix/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/atomix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**语言:** [English](README.md) | 简体中文 | [日本語](README.ja.md) | [Español](README.es.md) | [Français](README.fr.md)
+为 Go 的原子操作显式指定内存序。
 
-Go 语言的显式内存序原子操作库。
+[English](./README.md) | **简体中文** | [Español](./README.es.md) | [日本語](./README.ja.md) | [Français](./README.fr.md)
 
 ## 概述
 
-Go 的 `sync/atomic` 提供顺序一致性的原子操作。本库通过架构特定实现，暴露 C++11/C11 内存模型的内存序（Relaxed、Acquire、Release、AcqRel）。
+使用 `atomix`，可以为每次原子操作指定内存序。选择哪种内存序，取决于读取方观察到更新时还需要看到哪些数据。
 
-```go
-import "code.hybscloud.com/atomix"
-
-var counter atomix.Int64
-
-// 带内存序后缀的方法 API
-counter.AddRelaxed(1)    // Relaxed：无同步
-counter.Add(1)           // AcqRel：默认 RMW 内存序
-
-// 用于原始内存的指针 API
-var flags int32
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-```
+如果只关心[字节总数](#统计字节数)，用 `AddRelaxed` 累加即可。[发布消息](#发布消息)时，读取方看到就绪标志的同时，还必须能看到消息内容。为此，写入方用 `StoreRelease` 设置标志，读取方用 `LoadAcquire` 检查标志。
 
 ## 安装
+
+构建 `atomix` 及使用它的程序需要基于 Go 1.27 或更高版本的 [Atomix Go 编译器](https://github.com/hayabusa-cloud/go/releases)。[配置好工具链](#编译器内建函数)后，在项目中添加依赖。
 
 ```bash
 go get code.hybscloud.com/atomix
 ```
 
-**要求:** Go 1.27+
+## 用法
+
+### 统计字节数
+
+统计流量时，`AddRelaxed` 每次都返回累加后的字节总数。先加 64 字节，再加 128 字节，两次调用依次返回 `64` 和 `192`。
+
+```go
+var bytes atomix.Uint64
+fmt.Println(bytes.AddRelaxed(64))
+fmt.Println(bytes.AddRelaxed(128))
+```
+
+### 发布消息
+
+写入方先写入 `"ping"`，再设置就绪标志。下面在 `StoreRelease` 前后各调用一次 `tryRead`，观察读取方何时可以访问消息。
+
+```go
+var message string
+var ready atomix.Bool
+tryRead := func() (string, bool) {
+	if !ready.LoadAcquire() {
+		return "", false
+	}
+	return message, true
+}
+
+message = "ping"
+_, ok := tryRead()
+fmt.Println(ok)
+
+ready.StoreRelease(true)
+fmt.Println(tryRead())
+```
+
+第一次调用时，`tryRead` 发现标志为 `false`，没有访问 `message`。第二次调用时，`LoadAcquire` 读到了 `StoreRelease` 写入的 `true`，读取方可以访问消息，程序输出 `ping true`。
+
+只交接一次消息时，一个标志就够了。如果要[复用同一块存储](agents/publication.md)，写入方还须确认读取方已使用完毕。
+
+在 `atomix` 模块根目录运行[全部六个示例](example_test.go)。
+
+```bash
+go test -timeout=120s -run '^Example' -v .
+```
 
 ## 内存序
 
-本库实现了 C++11 内存模型的四种内存序：
+Go 标准库的 [`sync/atomic`](https://go.dev/ref/mem#atomic) 为所有操作提供顺序一致性保证。在 `atomix` 中，可以通过方法名的后缀为单次操作指定内存序，如上例中的 `LoadAcquire` 和 `StoreRelease`。
 
-| 内存序 | 语义 |
-|--------|------|
-| **Relaxed** | 仅保证原子性，无同步或顺序约束 |
-| **Acquire** | 后续读写不能重排到此加载之前，与 Release 存储配对 |
-| **Release** | 向使用 Acquire 的读取方发布先前的写入。除默认 arm64 实现的 128 位存储外，也保证先前读取的顺序。 |
-| **AcqRel** | 结合 Acquire 和 Release 语义，用于读-修改-写操作 |
+对于整数和布尔值，`Load` 和 `Store` 默认为 `Relaxed`，`Add` 和 `Swap` 等读改写操作默认为 `AcqRel`。
 
-### 内存序选择
+| 内存序 | 保证 |
+|---|---|
+| `Relaxed` | 在支持的位宽上保证原子性，不约束其他内存访问的顺序。 |
+| `Acquire` | 后续访问不能移到本次操作之前。 |
+| `Release` | 此前的访问不能移到本次操作之后，但 [arm64 上的双字存储有例外](#128-位操作)。 |
+| `AcqRel` | 同时约束读改写操作前后的访问顺序。 |
 
-无内存序后缀的方法至少保证以下内存序。
-- 加载操作：Relaxed
-- 存储操作：Relaxed
-- 读-修改-写操作：AcqRel
-
-使用 `StoreRelease` 和 `LoadAcquire` 在 goroutine 之间发布数据。在 arm64 上，`Uint64.LoadRelaxed` 使用 `LDR`，`Uint64.LoadAcquire` 使用 `LDAR`。
-
-### 内存序选择矩阵
-
-| 使用场景 | 内存序 | 原因 |
-|----------|--------|------|
-| 统计计数器 | Relaxed | 无需同步，可接受最终一致性 |
-| 引用计数 | AcqRel | 确保释放前对象状态可见 |
-| 生产者-消费者标志 | Release/Acquire | 生产者释放数据，消费者获取 |
-| 自旋锁获取 | Acquire | 临界区读取必须看到之前的写入 |
-| 自旋锁释放 | Release | 临界区写入必须在解锁前完成 |
-| 序列锁 | AcqRel | 双向都需要顺序保证 |
-
-## 类型
-
-### 值类型
-
-| 类型 | 大小 | 描述 |
-|------|------|------|
-| `Bool` | 4 字节 | 原子布尔值（底层为 uint32） |
-| `Int32`, `Uint32` | 4 字节 | 32 位整数 |
-| `Int64`, `Uint64` | 8 字节 | 64 位整数 |
-| `Uintptr` | 8 字节 | 指针大小的整数 |
-| `Pointer[T]` | 8 字节 | 泛型原子指针 |
-| `Int128`, `Uint128` | 16 字节 | 128 位整数（需要 16 字节对齐） |
-
-Go 引用请使用 `Pointer[T]`。它能让目标对象保持可达，即使方法带有 `Relaxed` 后缀，也保证顺序一致性。
-
-### 填充类型
-
-填充变体（`Int64Padded`、`Uint64Padded` 等）占用完整的缓存行（64 字节），防止多个 CPU 核心访问多个原子变量时的伪共享。
-
-```go
-// 无填充：变量可能共享缓存行，导致争用
-var a, b atomix.Int64  // 可能在内存中相邻
-
-// 有填充：每个变量占用独立的缓存行
-var a, b atomix.Int64Padded  // 保证 64 字节间隔
-```
+发布数据时，请显式使用 `StoreRelease`。如果操作没有改变原值，实际执行的可能只有一次加载。例如，`Max` 和 `Min` 在无需更新时可以直接返回宽松加载的结果，编译器也可能将 `Add(0)` 等[常量更新折叠为加载](intrinsics.md#constant-folding)。
 
 ## 操作
 
-| 操作 | 返回值 | 描述 |
-|------|--------|------|
-| `Load` | 值 | 原子读取 |
-| `Store` | — | 原子写入 |
-| `Swap` | 旧值 | 原子交换 |
-| `CompareAndSwap` | bool | 交换成功返回 true |
-| `CompareExchange` | 旧值 | 无论成功与否都返回原值 |
-| `Add`, `Sub` | 新值 | 原子算术运算 |
-| `Inc`, `Dec` | 新值 | 原子加减 1 |
-| `And`, `Or`, `Xor` | 旧值 | 原子位运算 |
-| `Max`, `Min` | 旧值 | 原子最大/最小值 |
+选择比较交换方法时，关键在于调用方需要什么返回值。`CompareAndSwap` 返回交换是否成功。`CompareExchange` 返回比较时读到的值，如果与预期不符，可以直接用它重试。
 
-**返回值语义:** 包装类型 Add/Sub/Inc/Dec 以及指针式 32/64/uintptr Add/Sub 返回**新值**。指针式 `MemoryOrder.AddInt128` 和 `MemoryOrder.AddUint128` 返回**旧值**。Swap/And/Or/Xor/Max/Min 返回**旧值**。
+| 操作 | 返回值 |
+|---|---|
+| `CompareAndSwap` | 交换是否成功 |
+| `CompareExchange` | 比较时读到的值，无论交换是否成功 |
+| `Swap`、`And`、`Or`、`Xor`、`Max`、`Min` | 旧值 |
+| 封装类型的 `Add`、`Sub`，以及 128 位类型的 `Inc`、`Dec` | 新值 |
+| `MemoryOrder` 对 32 位、64 位和 `uintptr` 字段的加法 | 新值 |
+| `MemoryOrder.AddInt128` 和 `MemoryOrder.AddUint128` | 更新前的两个字 |
 
-### CompareAndSwap 与 CompareExchange
+### 预留槽位时如何重试
+
+假设调用方读到的空闲槽位数为 2。下面用 `CompareAndSwap` 模拟另一个调用方抢先预留了一个槽位。交换成功，程序输出 `true`。
 
 ```go
-// CompareAndSwap：返回成功/失败
-if v.CompareAndSwap(old, new) {
-    // 成功
-}
+var free atomix.Uint32
+free.Store(2)
+want := free.Load()
+fmt.Println(free.CompareAndSwap(2, 1))
 
-// CompareExchange：返回原值（可实现无需单独 Load 的 CAS 循环）
-for {
-    old := v.Load()
-    new := transform(old)
-    if v.CompareExchange(old, new) == old {
-        break  // 成功
-    }
+for want != 0 {
+	seen := free.CompareExchange(want, want-1)
+	if seen == want {
+		fmt.Println("remaining", want-1)
+		break
+	}
+	fmt.Println("retry", seen)
+	want = seen
 }
 ```
+
+第一次调用 `CompareExchange` 时，预期值为 `2`，实际读到的是 `1`。循环输出 `retry 1`，直接用这个值重试，省去了一次加载。成功预留最后一个槽位后，程序输出 `remaining 0`。如果读到的空闲槽位数为零，循环会在减法前退出。
+
+## 类型
+
+单个字段可以使用 `Bool`、`Int32`、`Uint32`、`Int64`、`Uint64` 或 `Uintptr`。只要存储地址对齐，就可以直接使用各类型的零值。32 位字须按 4 字节对齐，64 位字须按 8 字节对齐，即使在 32 位系统上也如此。原子值首次使用后不得复制。
+
+当不同的 CPU 核心分别更新相邻的计数器时，填充有助于减少伪共享。`Uint64Padded` 数组中相邻计数器的间距为 `CacheLineSize` 字节（64 字节）。如果首个计数器也要按此边界对齐，请使用 `PlaceCacheAlignedUint64`。
+
+### Go 引用
+
+要在多个 goroutine 之间共享配置，可以发布指向不可变快照的指针。`Pointer[T]` 让目标对象保持可达，底层使用 `sync/atomic.Pointer[T]`。它的所有方法都提供顺序一致性保证，包括带有 `Relaxed` 后缀的方法。
+
+```go
+type Config struct{ Limit int }
+var current atomix.Pointer[Config]
+current.Store(&Config{Limit: 8})
+snapshot := current.Load()
+
+current.Store(&Config{Limit: 16})
+fmt.Println(snapshot.Limit, current.Load().Limit)
+```
+
+替换配置后，读取方持有的快照不受影响，其中的上限仍为 `8`，重新加载则会读到 `16`。如果需要修改已发布对象的字段，请单独同步对这些字段的访问。
 
 ## 指针 API
 
-用于内存映射区域、共享内存或 io_uring 环的交互：
+共享环形缓冲区的尾索引可能已经定义为 `uint32`。用 `MemoryOrder` 的方法就能直接操作这个字段。下面的写入方先填好第一个槽位，再推进尾索引。
 
 ```go
-var flags int32
+var slots [2]uint32
+var tail uint32
+slots[0] = 42
+atomix.Release.StoreUint32(&tail, 1)
 
-atomix.Relaxed.StoreInt32(&flags, 1)
-val := atomix.Acquire.LoadInt32(&flags)
-atomix.Release.CompareAndSwapInt32(&flags, 0, 1)
+n := atomix.Acquire.LoadUint32(&tail)
+fmt.Println(slots[:n])
 ```
 
-指针 API 操作原始的 `*int32`、`*int64` 等，而非包装类型。当原子变量无法使用包装类型时（如内核共享结构中的字段）很有用。
+读取方读到尾索引 `1`，因此只访问第一个槽位，输出 `[42]`。此时第二个槽位尚未发布。
 
-`MemoryOrder` 操作 `*unsafe.Pointer` 时可能跳过 GC 写屏障。在槽中存有该指针期间，以及所有读取方用完该指针之前，调用方必须通过独立于槽的方式让目标对象存活并保持地址稳定。所有更新（包括清空槽）都必须能在没有写屏障的情况下安全完成。
+直接操作 `*unsafe.Pointer` 时还要考虑对象的生命周期。此类操作可能绕过逃逸分析和 GC 写屏障。请通过槽位以外的途径保持目标对象存活且地址稳定，直到指针已移出槽位、所有读取方也已用完该对象。每次更新，包括清空槽位，都必须能在没有写屏障的情况下安全执行。
 
 ## 128 位操作
 
-128 位原子操作需要 16 字节对齐。对于共享内存使用放置辅助函数：
+`Uint128` 和 `Int128` 均以两个 64 位字传入和返回数值，低位字在前。两种类型都要求存储可写且按 16 字节对齐。单独声明 Go 变量无法保证这种对齐，因此示例使用 `PlaceAlignedUint128`。31 字节的缓冲区足以容纳两个字和最多 15 字节的填充。
 
 ```go
-buf := make([]byte, 32)
-_, ptr := atomix.PlaceAlignedUint128(buf, 0)
-ptr.Store(lo, hi)
+buf := make([]byte, 31)
+_, v := atomix.PlaceAlignedUint128(buf, 0)
+v.Store(^uint64(0), 0)
 
-var v atomix.Uint128  // 需确保该变量放置在 16 字节对齐地址
-v.Store(lo, hi)
+fmt.Println(v.Add(1, 0))
+fmt.Println(atomix.Relaxed.AddUint128(v, 1, 0))
+fmt.Println(v.Load())
 ```
 
-| 架构 | 128 位实现 |
-|------|-----------|
-| amd64 | `LOCK CMPXCHG16B` |
-| arm64 | `LDP`/`STP` 和 `CASP` |
-| riscv64, loong64 | riscv64 使用低 64 位 LR/SC，loong64 使用 LL/SC 模拟；不是真正的 128 位原子性 |
+两次加法都输出 `0 1`，原因各不相同。`v.Add` 向高位字进位后返回新值，`AddUint128` 则返回第二次加法之前的旧值。最后调用 `Load`，可以确认结果为 `1 1`。
 
-在 riscv64 和 loong64 上，128 位值的 `SwapAcquire`、`SwapRelease` 和 `SwapAcqRel` 会别名到低 64 位的 relaxed swap 路径；需要 acquire/release 发布语义时，请使用单独的 32/64 位同步原语或外部同步。
+并发访问时，能否将两个字作为一个整体原子地读取，取决于目标架构。
 
-**注意:** 128 位原子操作主要用于双字 CAS 模式（如带版本计数器的无锁数据结构）。
+| 目标平台 | 并发访问两个字 |
+|---|---|
+| amd64 | 通过 `CMPXCHG16B` 保证原子性。 |
+| arm64 | 默认实现的 `CASP` 需要 LSE，对齐的 `LDP`/`STP` 需要 LSE2。内存必须是内外层缓存属性均为写回的 Normal 内存，例如 Go 堆。 |
+| arm64，使用 `-tags=atomix_llsc` | 需要 LSE。加载和失败的比较交换都可能将读到的两个字写回。 |
+| riscv64、loong64 | 仅对低位字使用 LR/SC 或 LL/SC，两个字可能来自不同的更新。双字交换均走宽松路径，调用者须对整个双字做外部同步。 |
+| 其他平台 | 回退实现对标量使用 `sync/atomic`，对双字则分别访问两个字。调用者须对整个双字做外部同步。 |
 
-## 架构实现
+在 arm64 默认构建中，128 位释放存储使用 `DMB ISHST` 发布此前的写入。如果某次读取必须排在这次存储之前，请对该读取使用 `Acquire` 内存序。
 
-### x86-64 (TSO)
+## 编译器内建函数
 
-x86-64 提供全存储序（TSO），这是一种强内存模型：
-- 所有加载都有隐式 acquire 语义
-- 所有存储都有隐式 release 语义
-- 存储-加载序需要显式屏障（MFENCE）或锁定指令
-
-因此，在 x86-64 上所有内存序变体编译为相同的机器码。显式内存序在 x86-64 上的主要作用是文档化和可移植性。
-
-| 操作 | 指令 | 备注 |
-|------|------|------|
-| Load | `MOV` | 普通内存访问 |
-| Store | `MOV` | 普通内存访问 |
-| Add | `LOCK XADD` | 指令返回旧操作数；承诺返回新值的 Add API 会在指令后计算新值 |
-| Swap | `XCHG` | 隐式 LOCK |
-| CAS | `LOCK CMPXCHG` | |
-| And/Or/Xor | `LOCK CMPXCHG` 循环 | 通过 CAS 循环返回旧值 |
-| CAS128 | `LOCK CMPXCHG16B` | |
-
-Load 和 Store 用纯 Go 实现以便编译器内联。
-
-### ARM64（弱序）
-
-arm64 的 32/64 位原子操作使用 LSE 指令，后缀表示内存序。
-
-**后缀含义：** 无后缀 = Relaxed，`A` = Acquire，`L` = Release，`AL` = Acquire-Release
-
-| 操作 | Relaxed | Acquire | Release | AcqRel |
-|------|---------|---------|---------|--------|
-| Load | `LDR` | `LDAR` | — | — |
-| Store | `STR` | — | `STLR` | — |
-| Add | `LDADD` | `LDADDA` | `LDADDL` | `LDADDAL` |
-| CAS | `CAS` | `CASA` | `CASL` | `CASAL` |
-| Swap | `SWP` | `SWPA` | `SWPL` | `SWPAL` |
-| And | `LDCLR`† | `LDCLRA` | `LDCLRL` | `LDCLRAL` |
-| Or | `LDSET` | `LDSETA` | `LDSETL` | `LDSETAL` |
-| Xor | `LDEOR` | `LDEORA` | `LDEORL` | `LDEORAL` |
-
-† `LDCLR` 清除位（与补码进行 AND）。实现 `And(mask)` 需要传入 `~mask`。
-
-Relaxed 加载/存储用纯 Go 实现以便内联。其他内存序使用 LSE 指令的汇编实现。
-
-#### 128 位操作
-
-| 构建标签 | 指令 | 目标硬件 |
-|----------|------|----------|
-| （默认） | `LDP`/`STP`、`CASP` | 支持 LSE2 的 ARMv8.4+ |
-| `-tags=atomix_llsc` | `LDXP`/`STXP` | 支持 LSE 的较早期 arm64 CPU |
-
-默认实现中，对齐的成对加载和存储要求使用内外缓存属性均为 Write-Back 的 Normal 内存，例如 Go 堆。128 位 release 存储使用 `DMB ISHST` 发布先前的写入。若先前的读取必须排在该存储之前，应对该读取使用 acquire 加载。LL/SC 实现即使在加载或 compare-exchange 失败时也需要可写内存。
-
-### RISC-V 64 位
-
-RISC-V RVWMO（弱内存序）使用显式栅栏指令：
-
-| 操作 | 实现 |
-|------|------|
-| Load Relaxed | `LD` |
-| Load Acquire | `LD` + `FENCE R,RW` |
-| Store Relaxed | `SD` |
-| Store Release | `FENCE RW,W` + `SD` |
-| RMW | `AMO` 指令配合 `.aq`/`.rl` 修饰符 |
-
-128 位操作使用低 64 位 LR/SC 模拟，可能出现撕裂读取。
-
-### LoongArch 64 位
-
-LoongArch 使用 DBAR（数据屏障）指令：
-
-| 操作 | 实现 |
-|------|------|
-| Load Relaxed | `LD.D` |
-| Load Acquire | `LD.D` + `DBAR` |
-| Store Relaxed | `ST.D` |
-| Store Release | `DBAR` + `ST.D` |
-| RMW | `AM*_DB` 指令 |
-
-128 位操作使用低 64 位 LL/SC 模拟，可能出现撕裂读取。
-
-### 回退
-
-不支持的架构使用 `sync/atomic`，提供顺序一致性。回退架构上的 128 位操作**非原子**（两个独立的 64 位操作）。
-
-## 设计原理
-
-### 显式内存序
-
-1. **弱序架构上的指令选择**: ARM64/RISC-V 根据内存序需求选择不同的指令
-2. **文档化**: 内存序后缀记录同步意图
-3. **可移植性**: 代码显式指定需求，而非依赖架构特定保证
-4. **正确性**: 使内存序决策显式且可审查
-
-### 与 sync/atomic 的比较
-
-sync/atomic 为所有操作提供一个顺序一致性内存序：
-- 所有操作使用单一内存序合约
-- 在 Go 支持架构上行为可移植
-- 不需要逐操作选择内存序
-
-atomix 面向：
-- 无锁数据结构
-- 内核或硬件接口互操作（io_uring、共享内存）
-- 已带显式内存序的 C/C++ 代码移植
-- 通过显式内存序控制指令选择的 ARM64/RISC-V 路径
-
-## 平台支持
-
-| 平台 | 实现 |
-|------|------|
-| linux/amd64 | 原生汇编 |
-| linux/arm64 | 默认面向支持 LSE2 的 ARMv8.4+ |
-| linux/riscv64 | 原生汇编（128 位模拟） |
-| linux/loong64 | 原生汇编（128 位模拟） |
-| darwin/amd64, darwin/arm64 | 原生汇编 |
-| freebsd/amd64, freebsd/arm64 | 原生汇编 |
-| 其他 | sync/atomic 回退 |
-
-## 编译器内联
-
-atomix 提供定制的 Go 编译器，直接生成内联原子指令代替函数调用。这将函数调用转换为单条 CPU 指令，消除调用开销。
-
-### 编译器工作流
+在 Linux 或 WSL2 上，安装程序使用 Go 1.27 或更高版本构建最新版 Atomix 编译器。准备好 `curl`、`tar` 和 `shasum` 后，在仓库根目录运行以下命令。
 
 ```bash
-# 安装最新版 Atomix 编译器，也可导出 COMPILER_TAG 以选择特定版本
 make install-compiler
-
-# 使用内联编译器构建
-make build
-
-# 使用内联编译器测试（测试超时 120s）
-make test
-
-# 使用更长超时运行基准测试
-make bench
-
-# 验证内联是否生效
-make verify
+export GOROOT="$HOME/sdk/go-atomix"
+export PATH="$GOROOT/bin:$PATH"
+export GOTOOLCHAIN=local
+go version
 ```
 
-### 编译器功能
+如需安装指定版本，请在运行 `make install-compiler` 前导出 `COMPILER_TAG`，然后将 `GOROOT` 设为 `"$HOME/sdk/$COMPILER_TAG"`。
 
-定制编译器为 atomix 添加 SSA 操作：
+安装后，`make build` 会运行 `go vet` 并构建包，`make test` 会启用竞态检测并运行测试，`make verify` 会显示生成的汇编代码。运行基准测试请用 `make bench`。
 
-| 操作 | x86-64 | ARM64 |
-|------|--------|-------|
-| Load (Relaxed) | `MOV` | `LDR` |
-| Load (Acquire) | `MOV` | `LDAR` |
-| Store (Relaxed) | `MOV` | `STR` |
-| Store (Release) | `MOV` | `STLR` |
-| Add (AcqRel) | `LOCK XADD` | `LDADDAL` |
-| CAS | `LOCK CMPXCHG` | `CASAL` |
-
-**x86-64 TSO 优化：** Release 存储使用普通 `MOV` 而非 `XCHG`，利用 x86-64 的全存储顺序（TSO）为所有存储提供隐式 release 语义。
-
-### 手动编译器安装
-
-手动构建时，将 `COMPILER_TAG` 设为基于 Go 1.27 或更高版本的 Atomix 编译器发布标签。[编译器发布列表](https://github.com/hayabusa-cloud/go/releases)
-
-```bash
-# 克隆内联编译器
-sdk="$HOME/sdk/$COMPILER_TAG"
-git clone --branch "$COMPILER_TAG" --depth 1 https://github.com/hayabusa-cloud/go.git "$sdk"
-
-# 构建编译器
-(cd "$sdk/src" && ./make.bash)
-
-# 用于 atomix
-GOTOOLCHAIN=local GOROOT="$sdk" "$sdk/bin/go" build ./...
-```
-
-详细实现文档见 [intrinsics.md](./intrinsics.md)。
+在 Linux、macOS 和 FreeBSD 的 amd64 和 arm64 平台上，编译器会内联支持的 32 位、64 位和指针宽度的操作。Linux 的 riscv64 和 loong64 使用汇编例程。各内存序的实现见[指令映射](intrinsics.md#instruction-mapping)。
 
 ## 许可证
 
-MIT — 见 [LICENSE](./LICENSE)。
+[MIT](LICENSE)。
 
-©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com/)
+©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)
